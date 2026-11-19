@@ -1,0 +1,239 @@
+# Resolve credentials, mounted disks, capability checks, and immutable release pins before deployment.
+name: gustaw_rag_worker
+
+x-application-image: &application-image
+  image: ${RAG_IMAGE:-gustaw_rag_worker:local}
+  build:
+    context: ${RAG_GIT_CONTEXT:-..}
+    additional_contexts:
+      vault_library: ${VAULT_LIBRARY_GIT_CONTEXT:-https://github.com/npstash/maya-agent-kit.git#5d4e618143abba6197559de5717023bb3f0fb77d}
+    pull: true
+
+services:
+  app:
+    <<: *application-image
+    command: ["serve", "--config", "/run/config/config.json"]
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    tmpfs: ["/tmp", "/run/private:mode=0700,uid=10001,gid=10001"]
+    ports:
+      - "${RAG_LAN_IP:-192.0.2.15}:8443:8443/tcp"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [state, outbound]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - /dev/disk/by-uuid:/run/host-disk-uuids:ro
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/app
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_RECORDINGS_ROOT:-/srv/phone-recordings}
+        target: /sources/recordings
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_CONFIG_DIR:?Set a non-secret configuration directory}
+        target: /run/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_APP_CREDENTIAL_FILE:?Set the private app credential file path}
+        target: /run/secrets/rag_credentials.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_APP_VAULT_HOME:?Set the role-specific vault home path}
+        target: /run/vault
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python", "-m", "gustaw_rag_worker", "health", "--local"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  restore:
+    <<: *application-image
+    profiles: [recovery]
+    command: ["--help"]
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [recovery]
+    tmpfs: ["/tmp"]
+    volumes:
+      - /dev/disk/by-uuid:/run/host-disk-uuids:ro
+      - type: bind
+        source: ${RAG_BACKUP_ROOT:-/srv/rag-backup}
+        target: /backup
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_RECOVERY_CONFIG_DIR:-/run/rag-recovery/config}
+        target: /run/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_RECOVERY_CREDENTIAL_DIR:-/run/rag-recovery/credentials}
+        target: /run/secrets
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_RECOVERY_VAULT_HOME:-/run/rag-recovery/vault}
+        target: /run/vault
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_RESTORE_ROOT:-/srv/rag-restore}
+        target: /restore
+        bind: {create_host_path: false}
+
+  admin:
+    <<: *application-image
+    profiles: [maintenance]
+    command: ["migrate", "--admin-user", "postgres", "--admin-credential-ref", "database_admin"]
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [state]
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - /dev/disk/by-uuid:/run/host-disk-uuids:ro
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/app
+        target: /data
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_CONFIG_DIR:?Set a non-secret configuration directory}
+        target: /run/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_ADMIN_CREDENTIAL_DIR:-/run/rag-admin/credentials}
+        target: /run/secrets
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_ADMIN_VAULT_HOME:-/run/rag-admin/vault}
+        target: /run/vault
+        bind: {create_host_path: false}
+
+  storage-check:
+    <<: *application-image
+    command: ["storage-check", "--config", "/run/config/config.json"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    network_mode: none
+    volumes:
+      - /dev/disk/by-uuid:/run/host-disk-uuids:ro
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/app
+        target: /data
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/postgres
+        target: /database-volume
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_CONFIG_DIR:?Set a non-secret configuration directory}
+        target: /run/config
+        read_only: true
+        bind: {create_host_path: false}
+
+  db:
+    depends_on:
+      storage-check:
+        condition: service_completed_successfully
+    image: ${RAG_DB_IMAGE:?Set an immutable pgvector PostgreSQL image digest}
+    restart: unless-stopped
+    networks: [state]
+    mem_limit: 4g
+    environment:
+      POSTGRES_DB: gustaw_rag_worker
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_bootstrap
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets: [postgres_bootstrap]
+    volumes:
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/postgres
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d gustaw_rag_worker"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  backup:
+    <<: *application-image
+    command: ["backup-scheduler", "--config", "/run/config/config.json"]
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    tmpfs: ["/tmp", "/run/private:mode=0700,uid=10001,gid=10001"]
+    networks: [state]
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - /dev/disk/by-uuid:/run/host-disk-uuids:ro
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/app
+        target: /data
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_PRIMARY_ROOT:-/srv/rag-data}/backup-staging
+        target: /backup-staging
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_BACKUP_ROOT:-/srv/rag-backup}
+        target: /backup
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_CONFIG_DIR:?Set a non-secret configuration directory}
+        target: /run/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_BACKUP_CREDENTIAL_FILE:?Set the private backup credential file path}
+        target: /run/secrets/rag_credentials.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_BACKUP_VAULT_HOME:?Set the role-specific vault home path}
+        target: /run/vault
+        bind: {create_host_path: false}
+
+networks:
+  recovery:
+    internal: true
+  state:
+    internal: true
+  outbound: {}
+
+secrets:
+  postgres_bootstrap:
+    file: ${RAG_DB_BOOTSTRAP_FILE:?Set the tmpfs bootstrap secret file path}
