@@ -37,4 +37,4 @@ No source-account credentials or production vault actions are needed for this im
 The local suite uses PostgreSQL with pgvector and an encrypted Borg repository.
 It restores evidence, quota counters, and broker checkpoints after removing the test primary directory.
 The Compose file passed YAML parsing. The Docker build and service startup require a Docker-enabled host.
-Live source authorization, model output, USB identity, LAN reachability, and NUC15 performance require target acceptance.
+Live source authorization, model output, USB identity, LAN reachability, and target host performance require target acceptance.

@@ -24,7 +24,7 @@ Create GitHub issues from PRD stories only when repository implementation work a
 
 | Gate | Evidence required | Failure behavior |
 | --- | --- | --- |
-| G-01 Hardware | NUC15 memory, CPU, storage, and restore benchmarks | Keep the deployment unreleased |
+| G-01 Hardware | Target host memory, CPU, storage, and restore benchmarks | Keep the deployment unreleased |
 | G-02 Disks | Distinct physical drives, correct UUIDs, mount ordering, and capacity | Do not start database writes |
 | G-03 Audio | Known speaker fixture, long-file splitting, timestamps, and supported request fields | Block complete audio publication |
 | G-04 Vision | Actual model ID, image fixture, context limits, and data-locality proof | Block photo processing |

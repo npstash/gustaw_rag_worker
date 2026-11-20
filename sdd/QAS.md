@@ -34,7 +34,7 @@ A blocked diarization stage does not count as successful publication.
 - **Verification:** Measure from the LAN client; include query embedding and authorization time.
 - **Related requirements:** REQ-020–021, REQ-027, REQ-042.
 
-Record NUC15 hardware, storage, model location, model digest, corpus distribution, and cache state with results.
+Record target host hardware, storage, model location, model digest, corpus distribution, and cache state with results.
 Cold model loading is reported separately and cannot be hidden inside a warm result.
 If exact vector retrieval fails this target, evaluate a filtered approximate index before changing the design.
 
@@ -106,7 +106,7 @@ Generated photo descriptions must retain uncertainty and must not identify peopl
 - **Quality attribute:** Resource control and availability.
 - **Source of stimulus:** Large backlogs and slow external dependencies.
 - **Stimulus:** Fill queues and stall model requests while another connector remains healthy.
-- **Environment:** Configured memory caps and shared NUC15 services.
+- **Environment:** Configured memory caps and shared target host services.
 - **Artifact:** Scheduler, database, media decoder, and model router.
 - **Response:** Apply backpressure, keep bounded memory, and continue unrelated source discovery.
 - **Response measure:** Process memory stays within the configured container limits.

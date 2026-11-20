@@ -1,6 +1,6 @@
 # gustaw_rag_worker
 
-RAG on Ubuntu Server, hosted on NUC15.
+RAG on Ubuntu Server, hosted on the target host.
 
 Implementation includes the worker, PostgreSQL retrieval, authenticated MCP, and Borg recovery.
 Run `./run.sh test -q` for the four local verification phases.

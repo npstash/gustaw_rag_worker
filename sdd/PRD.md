@@ -6,7 +6,7 @@ Personal information resides in separate recording, photo, mail, and document st
 The user needs agents to find this information without manual imports.
 The product provides local retrieval with evidence and original resource references.
 
-Assumption: NUC15 runs Ubuntu Server and has Docker support.
+Assumption: the target host runs Ubuntu Server and has Docker support.
 Assumption: the source accounts belong to the operator, or the operator has permission to process them.
 
 ## 2. Target group

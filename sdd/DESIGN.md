@@ -16,7 +16,7 @@ A replaceable RAG interface permits a later external backend without changing so
 
 - Functional behavior: [SRS.md](SRS.md).
 - Quality targets: [QAS.md](QAS.md).
-- Ubuntu Server on NUC15; shared compute with existing audio and model services.
+- Ubuntu Server on the target host; shared compute with existing audio and model services.
 - Configurable primary USB storage and a separate backup USB disk.
 - One application image; dependency images may run separately.
 - MCP is the only LAN listener owned by this project.
@@ -541,7 +541,7 @@ No separate ADR was requested.
 
 These are deployment facts, not unresolved architectural choices.
 
-- **MISSING:** actual NUC15 memory, CPU allocation, primary disk size, and backup disk size.
+- **MISSING:** actual target host memory, CPU allocation, primary disk size, and backup disk size.
 - **MISSING:** real source roots, account lists, Nextcloud folders, and Google project identifiers.
 - **MISSING:** verified diarization backend and long-recording capability.
 - **MISSING:** exact vision and embedding model IDs, digests, dimensions, and context limits.
