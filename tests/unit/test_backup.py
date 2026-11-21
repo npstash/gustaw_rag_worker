@@ -14,13 +14,12 @@ from typing import cast
 from unittest.mock import create_autospec
 
 import pytest
-from pydantic import SecretStr
 
 from gustaw_rag_worker.artifacts import FileArtifactStore
 from gustaw_rag_worker.backup import BackupError, BackupManager, CommandResult, SubprocessExecutor
 from gustaw_rag_worker.config import AppConfig, load_config
 from gustaw_rag_worker.contracts import BackupSnapshot
-from gustaw_rag_worker.credentials import CredentialProvider, SecretBundle
+from gustaw_rag_worker.secrets_proxy import Secrets
 from gustaw_rag_worker.repository import PostgresRepository
 from gustaw_rag_worker.storage import LinuxStorageProbe, MountIdentity, StorageChecker, StorageError, StorageProbe
 
@@ -35,8 +34,18 @@ def configuration(root: Path) -> AppConfig:
                                                 "primary_marker": "primary", "backup_marker": "backup", "minimum_free_bytes": 1})
     backup = config.backup.model_copy(update={"enabled": True, "repository": str(root / "backup" / "borg" / "gustaw_rag_worker"),
                                              "staging_root": str(root / "primary" / "staging")})
-    credentials = config.credentials.model_copy(update={"provider": "config"})
-    return config.model_copy(update={"example_only": False, "storage": storage, "backup": backup, "credentials": credentials})
+    return config.model_copy(update={"example_only": False, "storage": storage, "backup": backup})
+
+
+class FixedSecrets(Secrets):
+    """Give the same fixture value for each secret name."""
+
+    def __init__(self) -> None:
+        self.names: list[str] = []
+
+    def get_secret(self, name: str) -> str:
+        self.names.append(name)
+        return SECRET
 
 
 class ContractExecutor(SubprocessExecutor):
@@ -76,9 +85,7 @@ class ContractExecutor(SubprocessExecutor):
 
 def manager(root: Path, executor: ContractExecutor) -> BackupManager:
     config = configuration(root)
-    provider_mock = create_autospec(CredentialProvider, instance=True)
-    provider_mock.resolve.return_value = SecretBundle(fields={"password": SecretStr(SECRET), "passphrase": SecretStr(SECRET)}, provider_revision="fixture")
-    provider = cast(CredentialProvider, provider_mock)
+    provider = FixedSecrets()
     artifact_store = FileArtifactStore(root / "primary" / "artifacts")
     digest = artifact_store.put(b"durable original")
     repository_mock = create_autospec(PostgresRepository, instance=True)

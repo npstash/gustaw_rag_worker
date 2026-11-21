@@ -95,7 +95,7 @@ flowchart LR
     Z --> Q[Retrieval engine]
     Q --> E[Embedding adapter]
     Q --> D[Database repository]
-    K[Credential provider] --> C
+    K[Secrets proxy] --> C
     K --> M
     K --> E
     K --> G
@@ -110,7 +110,7 @@ flowchart LR
 | Model router | Enforce local/cloud policy and validate model capabilities |
 | RAG publisher | Prepare chunks and embeddings; publish a coherent version |
 | Retrieval engine | Enforce ACLs, combine lexical and vector results, and construct citations |
-| Credential provider | Resolve logical references without exposing provider-specific details |
+| Secrets proxy | Give each secret by its logical name, from the vault or from the environment; see section 6.6 |
 | Artifact repository | Store content-addressed blobs and manifests with atomic writes |
 | Local CLI | Manage jobs and maintenance without an administration HTTP listener |
 
@@ -134,8 +134,9 @@ See the [MCP transport specification](https://modelcontextprotocol.io/specificat
 Each request requires a provisioned opaque bearer token.
 The gateway maps its digest to a principal, permissions, expiry, and revocation state.
 TLS protects token transport; constant-time comparison protects token verification.
-Token creation uses TOKEN_BYTES (32 bytes) of cryptographic randomness.
-The token is returned only through a local secret-store operation.
+The worker does not make tokens. The operator makes each token and gives it as a secret.
+`principal create` reads the token through the secrets proxy and stores only its SHA-256 digest.
+It rejects a token shorter than MCP_TOKEN_MIN_CHARACTERS (43 characters); see [CONFIGURATION.md](CONFIGURATION.md).
 
 This is a provisioned-token deployment profile, not a complete MCP OAuth authorization server.
 Clients must support a configured Authorization header and the local certificate authority.
@@ -280,15 +281,21 @@ Cloud policy applies to queries, source text, images, summaries, and diagnostic 
 All sessions disable tools, shell access, filesystem access, web access, and MCP calls.
 If the route cannot enforce this isolation, the worker rejects that route.
 
-### 6.6 Credential interface
+### 6.6 Secrets interface
 
-`CredentialProvider` resolves a logical reference into a typed secret bundle with an expiry and provider revision.
-It reports `missing`, `locked`, `expired`, and `invalid` errors without secret values.
-`ConfigCredentialProvider` reads a private mounted JSON file.
-`VaultCredentialProvider` calls `credstore.get_credential` with an explicitly resolved vault home.
-Both implement the same field validation and redaction behavior.
-[CONFIGURATION.md](CONFIGURATION.md) defines mappings and runtime storage.
-No provider silently falls back to another provider.
+The worker reads each secret through `Secrets.get_secret(name)` of its copy of `secrets_proxy.py`.
+`name` is a logical secret name of the configuration section `credentials.secrets`.
+A secret that is not available raises `SecretError`. Its message holds no secret value.
+`open_secrets` selects the provider one time, at the start of a process:
+
+- `credentials.vault` names a vault: `VaultSecrets` reads each secret with `credstore.get_credential`.
+  `dependencies.txt` gives the folders of the vault and of maya-agent-kit.
+- `credentials.vault` is empty: `EnvSecrets` reads each variable or its `_FILE`, then removes both variables.
+
+There is no fallback to the other provider.
+Each process opens only the secrets of its command; a missing secret stops the process.
+The worker never writes, creates, generates, rotates, or stores a secret.
+[CONFIGURATION.md](CONFIGURATION.md) defines the secret names, the variables, and the commands that read them.
 
 ## 7. Key flows
 
@@ -414,7 +421,7 @@ All identifiers below are logical names; identifiers from sources are stored as 
 
 | Entity | Key and significant fields | Invariants |
 | --- | --- | --- |
-| `accounts` | Account UUID, connector, subject, credential reference, status, last access check | Configured account identity must match OAuth subject |
+| `accounts` | Account UUID, connector, subject, status, last access check | Configured account identity must match OAuth subject |
 | `sources` | Source UUID, account UUID, root or query, cursor JSON, scan epoch, status | Cursor belongs to one source configuration revision |
 | `documents` | UUID, source UUID, native ID, locator JSON, source generation, active version, tombstone | Unique source UUID and native ID |
 | `versions` | UUID, document UUID, source revision, content hash, processing profile, artifact manifest, state | Unique document revision and processing profile |
@@ -432,6 +439,7 @@ Partition authorization by account and source, not by guessed identity from docu
 Use parameterized SQL and explicit transaction boundaries.
 Application roles cannot create extensions, manage database roles, or bypass maintenance coordination.
 Migrations use a separate local administrative operation.
+The operator creates the database roles and their passwords. `migrate` sets no password.
 
 ### 8.2 Artifacts and identity
 
@@ -498,6 +506,12 @@ The blueprint is not runnable until the image entrypoints and release lock exist
 Application source belongs in `src/` during implementation.
 No runtime or dependency environment is created by task 1.
 
+The image holds the code in `/app` and `dependencies.txt` beside it. It holds no part of maya-agent-kit.
+Without a vault, the `env_file` of each role gives its secret variables.
+A host with a vault mounts the vault at `/app/vault-rag_worker` (read-write) with `compose.override.yaml`.
+The same file mounts `tools/auth` of maya-agent-kit at `/app/maya/tools/auth` (read-only).
+`dependencies.txt` finds both folders in the image (layout: a clone inside the project).
+
 | Selected dependency | Responsibility |
 | --- | --- |
 | Python | Typed application runtime |
@@ -549,6 +563,11 @@ These are deployment facts, not unresolved architectural choices.
 - **MISSING:** dedicated broker authorization boundary or an accepted operational trust boundary.
 - **MISSING:** release repository, immutable source commits, image digests, and certificate identity.
 - **MISSING:** operator-provisioned credential mappings, disk UUIDs, and offline recovery material.
+- **OPEN:** the container layout of the host rule for containers: each role runs as the user of `prepare.sh`, `HOME` is a tmpfs,
+  and each XDG folder of the host user is mounted at the same path below `HOME`. The image holds no part of maya-agent-kit.
+  A host with a vault mounts it with `compose.override.yaml`. Do this change after the work of ADR-20261115-service_split.
+- **OPEN:** the Compose files of section 9 give no file mount for a `<env>_FILE` secret, e.g. the TLS private key.
+  A host adds this mount, or the vault mounts, with `compose.override.yaml`. The container layout change replaces this.
 
 All have explicit release gates in [PLAN.md](PLAN.md).
 They do not prevent completion of task 1.

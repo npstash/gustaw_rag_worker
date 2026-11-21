@@ -16,7 +16,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from gustaw_rag_worker.artifacts import ArtifactStore
 from gustaw_rag_worker.config import AppConfig
 from gustaw_rag_worker.contracts import AudioLocator, DocumentManifest, Embedding, EvidenceChunk, EvidenceLocator, JobLease, MailLocator, PhotoLocator, Record, SourceKind, Summary, TextLocator
-from gustaw_rag_worker.credentials import CredentialError
+from gustaw_rag_worker.secrets_proxy import SecretError
 from gustaw_rag_worker.media import MediaProcessor
 from gustaw_rag_worker.models import ModelAdapter, ModelError
 from gustaw_rag_worker.repository import CursorConflict, JobFailureState, QueueAtCapacity, Repository, StaleGeneration, StaleLease
@@ -160,8 +160,8 @@ class WorkerPipeline:
                     if saturated:
                         return
                     await self.repository.commit_page(page, queue_high_water=self.config.worker.queue_high_water)
-        except (CredentialError, SourceError) as error:
-            if isinstance(error, CredentialError) or error.code in ("blocked_authorization", "refresh_token_update_required", "oauth_account_mismatch"):
+        except (SecretError, SourceError) as error:
+            if isinstance(error, SecretError) or error.code in ("blocked_authorization", "refresh_token_update_required", "oauth_account_mismatch"):
                 await self.repository.set_account_access(connector.account_id, False)
             elif error.code == "source_access_denied":
                 await self.repository.set_source_access(source_id, False)
@@ -217,7 +217,7 @@ class WorkerPipeline:
             await work
         except (StaleLease, StaleGeneration, StorageError):
             return
-        except CredentialError:
+        except SecretError:
             await self._fail(lease, "credential_unavailable", "blocked_auth")
         except (ModelError, SourceError) as error:
             if error.code in ("source_access_denied", "source_not_found"):

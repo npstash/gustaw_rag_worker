@@ -3,8 +3,8 @@
 ## Configuration contract
 
 The [example configuration](../../../../local/configs/gustaw_rag_worker/config.example.json) contains dependency addresses and runtime defaults.
-The [credential example](../../../../local/configs/gustaw_rag_worker/credentials.example.json) contains dummy secret fields only.
-These are review templates, not valid production inputs.
+It also names the place of each secret. It contains no secret value.
+It is a review template, not a valid production input.
 
 Copy private deployment configuration into the project's ignored `.local_assets/deployment/` folder.
 The deployed application reads a read-only mount at `/run/config/config.json`.
@@ -15,12 +15,11 @@ Reject duplicate identities and unsafe paths before starting source work.
 The `example_only` flag prevents application startup.
 The production validator also rejects dummy markers in enabled dependency fields.
 Disabled optional dependencies may retain dummy fields.
-Validate the configuration before fetching credentials or contacting sources.
-Validate required credentials before enabling dependent jobs.
+Validate the configuration before fetching secrets or contacting sources.
 An unavailable source does not prevent authorized retrieval from healthy collections.
 
-No secret belongs in environment variables, Compose interpolation, build arguments, image layers, or command arguments.
-Compose environment values shown in the blueprint select paths and non-secret identifiers only.
+No secret belongs in Compose interpolation, build arguments, image layers, or command arguments.
+Environment variables can hold a secret only for the environment provider of the [secrets proxy](#secrets).
 
 ## Default values
 
@@ -51,10 +50,8 @@ Deployment identifiers and schema versions are not performance targets.
 | DB_SCHEMA | rag | identifier | database.schema | Application schema |
 | DB_APP_USER | rag_app | identifier | database.app_user | Restricted application role |
 | DB_BACKUP_USER | rag_backup | identifier | database.backup_user | Snapshot and coordination role |
-| CREDENTIAL_PROVIDER | vault | enum | credentials.provider | Default realization |
-| CONFIG_SECRET_FILE | /run/secrets/rag_credentials.json | path | credentials.config_file | Private config-provider file |
-| VAULT_HOME | /run/vault | path | credentials.vault_home | Explicit container mount, not repository discovery |
-| TOKEN_BYTES | 32 | bytes | mcp.token_bytes | Random bearer token entropy input |
+| VAULT | empty | name | credentials.vault | Name of the vault, e.g. `vault-rag_worker`. `dependencies.txt` gives its folder. Empty: secrets from the environment |
+| MCP_TOKEN_MIN_CHARACTERS | 43 | characters | Internal | Minimum length of a given MCP bearer token |
 | TOKEN_TTL | 90 | days | mcp.token_ttl_days | Maximum baseline token lifetime |
 | MCP_REQUEST_BYTES | 1048576 | bytes | mcp.request_bytes | Maximum request size |
 | MCP_REQUEST_TIMEOUT | 60 | s | mcp.request_timeout_seconds | Authenticated request deadline |
@@ -131,39 +128,73 @@ The `REPLACE_*` system strings are placeholders, not authorized existing vault s
 Only `RAZER18 LM Studio` comes from the repository's approved system-name register.
 Its configured field is a proposed contract, not a claim that the vault contains that field.
 
-## Credential provider realizations
+## Secrets
 
-### Config provider
+### Secrets proxy
 
-The operator selects `provider=config` and supplies the private JSON file.
-Each top-level key is a logical credential reference from the main configuration.
-Each value contains the declared secret fields for that dependency.
-Require owner-only host permissions and a read-only container mount.
-Reject dummy values and unexpected fields.
-Do not copy this private file into the image or ordinary diagnostic bundles.
+The worker reads each secret through its copy of [secrets_proxy.py](../src/gustaw_rag_worker/secrets_proxy.py).
+The reference code is [secrets_proxy.py](../../../../maya/tools/auth/src/secrets_proxy.py) of maya-agent-kit.
+Do not change the copy. Change the reference code, then copy it again.
 
-This realization applies the user's explicit request over repository rule `credentials-from-vault` for this project interface.
-No real secret was read or written during task 1.
-The exception does not authorize reading unrelated host credential stores.
+The section `credentials` has two keys:
+
+- `vault`: the name of the vault. An empty text selects the environment provider.
+- `secrets`: a map of logical secret names to `{entry, key, env}`.
+
+`entry` is the vault system. `key` is the field of that system. `env` is the environment variable.
+A vault system with more than one field gives more than one secret: one secret for each field.
+Each configuration key that needs a secret names its logical secret, e.g. `database.password_secret`.
+
+| Secret | Configuration key | Variable |
+| --- | --- | --- |
+| `database_password` | `database.password_secret` | `RAG_DATABASE_PASSWORD` |
+| `database_backup_password` | `database.backup_password_secret` | `RAG_DATABASE_BACKUP_PASSWORD` |
+| `database_admin_password` | CLI option `--admin-secret` | `RAG_DATABASE_ADMIN_PASSWORD` |
+| `mcp_tls_private_key` | `mcp.tls_private_key_secret` | `RAG_MCP_TLS_PRIVATE_KEY` |
+| `mcp_reader_token` | CLI option `--token-secret` | `RAG_MCP_READER_TOKEN` |
+| `cursor_signing_key` | `rag.cursor_key_secret` | `RAG_CURSOR_SIGNING_KEY` |
+| `nextcloud_username`, `nextcloud_app_password` | `sources.nextcloud.username_secret`, `app_password_secret` | `RAG_NEXTCLOUD_USERNAME`, `RAG_NEXTCLOUD_APP_PASSWORD` |
+| `google_personal_client_id`, `_client_secret`, `_refresh_token` | `client_id_secret`, `client_secret_secret`, `refresh_token_secret` of an account | `RAG_GOOGLE_PERSONAL_CLIENT_ID`, `_CLIENT_SECRET`, `_REFRESH_TOKEN` |
+| `broker_username`, `broker_password` | `models.broker.username_secret`, `password_secret` | `RAG_BROKER_USERNAME`, `RAG_BROKER_PASSWORD` |
+| `opencode_username`, `opencode_password` | `models.opencode.username_secret`, `password_secret` | `RAG_OPENCODE_USERNAME`, `RAG_OPENCODE_PASSWORD` |
+| `lm_studio_api_key` | `models.lm_studio.api_key_secret` | `RAG_LM_STUDIO_API_KEY` |
+| `ollama_api_key` | `models.ollama.api_key_secret` (optional) | `RAG_OLLAMA_API_KEY` |
+| `audio_api_key` | `audio.api_key_secret` (optional) | `RAG_AUDIO_API_KEY` |
+| `borg_passphrase` | `backup.passphrase_secret` | `RAG_BORG_PASSPHRASE` |
+
+The `REPLACE_*` entries are placeholders, not authorized existing vault system names.
+Only `RAZER18 LM Studio` comes from the repository's approved system-name register.
+Its configured key is a proposed contract, not a claim that the vault contains that key.
+
+Each process reads the secrets of its command at its start, and only these secrets.
+A missing, locked or empty secret stops the process. There is no fallback to the other provider.
+The `app` role reads the secrets of the database, TLS, cursor, and the enabled sources and model routes.
+The `backup` role reads the backup database password and the Borg passphrase only.
 
 ### Vault provider
 
-Use the existing `credstore` API, not HashiCorp Vault or a new vault implementation.
-Resolve a logical reference to the configured exact system name and declared fields.
-Call `get_credential` only inside the consuming process.
-Do not print returned values or pass them to unrelated subprocess arguments.
-
-Discover reusable repository dependencies with the unchanged `submodule-dependencies.py` helper during implementation.
-Do not hard-code a workspace submodule path into the application.
-The deployed vault home is an explicit mount and does not require repository discovery at runtime.
-
-Use a separate minimal vault home for each role.
-The application role has source, model, TLS, cursor, and application-database credentials.
-The backup role has backup-database and Borg credentials only.
+The configuration names a vault, e.g. `vault-rag_worker`.
+[dependencies.txt](../dependencies.txt) finds the vault and maya-agent-kit by name (rule `submodule-dependencies`).
+The worker finds them with its unchanged copy [dependencies.py](../src/gustaw_rag_worker/dependencies.py).
+The proxy loads `credstore` from `tools/auth` of maya-agent-kit. The image holds no part of maya-agent-kit.
+A host with a vault mounts the vault and the vault tool in the image. See [DESIGN.md](DESIGN.md) section 9.
+The vault tool needs `cryptography` and `keyring`. [requirements.txt](../requirements.txt) pins them.
 The vault tool writes `access.log`; its mounted home therefore needs controlled write access.
-Do not claim this mount is fully read-only.
-Provision clone keys through the documented vault workflow before unattended service startup.
 No runtime process performs vault enrollment or administrative key changes.
+
+### Environment provider
+
+The configuration names no vault. Each secret comes from its variable `env`.
+Alternatively, the variable `<env>_FILE` gives a file that contains the secret.
+Give a value of more than one line, e.g. the TLS private key, with `<env>_FILE`.
+The provider removes both variables after it reads them. Thus child processes do not get the secrets.
+Compose gives the variables of each role with its own `env_file`.
+
+### Secrets that the worker does not make
+
+The worker never writes, creates, generates, rotates, or stores a secret.
+The operator makes each secret outside the worker and puts it into the vault or the environment.
+This includes the Google refresh token, the MCP bearer tokens, and the passwords of the database roles.
 
 ### OAuth lifecycle
 
@@ -173,15 +204,14 @@ Request only the scopes in the example configuration.
 Drive metadata scope supports discovery; Docs read-only scope supplies document content.
 Do not use service accounts for ordinary consumer Gmail accounts.
 
-Use an installed-application OAuth client for the local provisioning command.
-The operator runs consent with a loopback redirect and PKCE.
-Validate state and the resulting account identity against the configured account.
-Request offline access and persist the refresh token through the selected provider's supported administrative operation.
-Do not start an OAuth callback listener on the LAN.
+The operator gets the OAuth client and the refresh token of each account outside the worker.
+Put the client ID, the client secret, and the refresh token into the vault or the environment.
+The worker reads them as given secrets. It has no consent command and no OAuth callback listener.
 
 Access tokens stay in memory and are refreshed before expiry.
-Read-only worker providers never overwrite refresh tokens silently.
-If authorization returns a replacement refresh token, pause that account for a local credential update.
+The worker never stores a refresh token.
+If authorization returns a replacement refresh token, the worker blocks that account.
+The operator then replaces the given refresh token and restarts the worker.
 Treat `invalid_grant` as blocked authorization; do not repeat futile refresh attempts.
 Consent configuration and test-mode token lifetime must pass the deployment gate.
 See [Google native-app OAuth](https://developers.google.com/identity/protocols/oauth2/native-app).
@@ -189,9 +219,10 @@ See [Google native-app OAuth](https://developers.google.com/identity/protocols/o
 ### Special consumers
 
 The PostgreSQL container receives an operator-provisioned bootstrap password through a mounted secret file.
-For vault mode, a local provisioning command resolves it through `credstore` before container startup.
 Mount that file from host tmpfs; remove it after database roles are initialized.
-Runtime connections use restricted role passwords through their credential providers.
+The operator creates the application and backup roles and their passwords with PostgreSQL tools.
+The `migrate` command does not set a password. It restricts the existing roles and makes the schema.
+Runtime connections use the role passwords that the secrets proxy gives.
 The database must never use trust authentication as a shortcut.
 
 Borg receives its passphrase through a protected file descriptor supported by the selected Borg release.

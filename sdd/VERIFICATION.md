@@ -84,9 +84,10 @@ Confirm the supported client handles TLS, configured bearer headers, and MCP ini
 
 ### AT-08 — Credential and model containment
 
-Run the same provider contract suite against config and vault realizations.
+Read the secrets of a role through the secrets proxy from the environment and from a vault.
 Use the repository's verified `credstore_fake` for vault unit tests.
-Test missing, locked, expired, dummy, and wrong-field credentials without fallback.
+Test missing secrets and placeholder vault entries without fallback to the other provider.
+Confirm that no command writes, creates, or stores a secret.
 Inspect logs, images, exceptions, model prompts, and result messages for secret canaries.
 Place tool instructions and external URLs inside every source format.
 Confirm that no model route executes tools or fetches embedded remote resources.

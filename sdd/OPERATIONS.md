@@ -62,8 +62,7 @@ Broker and Nextcloud certificates require trusted CA files; never disable verifi
 The [blueprint](../deployment/compose.example.yaml) contains app, database, and backup services.
 App and backup use the same image tag and build definition.
 A Git build context fetches the project source at an immutable commit.
-An additional Git context fetches the credential-library repository at an immutable commit.
-The Dockerfile copies the required library from that named context.
+The image holds no part of maya-agent-kit. A host with a vault mounts the vault tool; see [DESIGN.md](DESIGN.md) section 9.
 Other existing services remain external dependencies; do not rebuild them unnecessarily.
 
 Compose Git contexts fetch build source; they do not maintain a host Git checkout.
@@ -77,12 +76,11 @@ Do not invent immutable digests in the documentation.
 A release without resolved pins cannot pass deployment validation.
 
 The blueprint deliberately requires non-secret path variables.
-Provide an empty private credential template for the unused config provider.
-Provide an empty mounted directory for the unused vault provider.
-Only the selected provider may read its input.
-Validate only the credentials required by the current process role.
+Each role reads only the secrets of its command; see [CONFIGURATION.md](CONFIGURATION.md).
+Without a vault, give each role its own env file: `RAG_APP_ENV_FILE`, `RAG_BACKUP_ENV_FILE`, `RAG_ADMIN_ENV_FILE`, `RAG_RECOVERY_ENV_FILE`.
+Put only the variables of that role into its file. Give the file the mode 600.
+With a vault, add the vault mounts with `compose.override.yaml`.
 Validate agreement between Compose ports, mounted paths, and the application configuration before startup.
-Do not give the app and backup roles the same vault or credential file.
 
 Keep the host bootstrap secret available only for database initialization and planned administrative recovery.
 After initialization, remove its secret declaration and mount from the production copy of the same Compose file.
@@ -93,49 +91,46 @@ The app and backup use their separate restricted database roles thereafter.
 
 1. Resolve release pins and build-context access.
 2. Prepare disk mounts and role-specific directories.
-3. Complete Google consent and dependency credential provisioning.
+3. Put each secret into the vault or the env files: Google OAuth client and refresh token, dependency secrets, MCP tokens.
 4. Provision TLS certificates and trusted CA files.
 5. Replace enabled dummy configuration values.
 6. Validate host mounts and configuration offline.
 7. Build the application image and pull the pinned database image.
-8. Start the database and initialize restricted roles through a local maintenance command.
-9. Apply schema migrations through the local administrative role.
+8. Start the database. Create the application and backup roles and their passwords with PostgreSQL tools.
+9. Restrict the roles and apply schema migrations with `migrate` through the local administrative role.
 10. Initialize the Borg repository and export its recovery key.
 11. Run dependency capability probes and a small source import.
 12. Confirm discovery has registered each source before granting access.
-13. Create an MCP principal and explicit source grants through the local CLI.
+13. Register an MCP principal with its given token and explicit source grants through the local CLI.
 14. Verify authenticated retrieval and the negative network checks.
 15. Run an initial backup and isolated restore.
 16. Enable normal imports and scheduled backups.
 
 Use `./run.sh --help` to inspect the maintenance commands and their options.
-The following examples use credential references, not secret values:
+The following examples use logical secret names, not secret values:
 
 ```text
 python -m gustaw_rag_worker config validate --config /run/config/config.json
 python -m gustaw_rag_worker doctor --local
-python -m gustaw_rag_worker migrate --admin-user USER --admin-credential-ref ADMIN_REF
-python -m gustaw_rag_worker credentials provision --id GOOGLE_ACCOUNT_ID --credential-ref OAUTH_CLIENT_REF
-python -m gustaw_rag_worker principal create --id ID --credential-ref TOKEN_REF --source SOURCE --admin-user USER --admin-credential-ref ADMIN_REF
-python -m gustaw_rag_worker principal revoke --id ID --admin-user USER --admin-credential-ref ADMIN_REF
+python -m gustaw_rag_worker migrate --admin-user USER --admin-secret ADMIN_SECRET
+python -m gustaw_rag_worker principal create --id ID --token-secret TOKEN_SECRET --source SOURCE --admin-user USER --admin-secret ADMIN_SECRET
+python -m gustaw_rag_worker principal revoke --id ID --admin-user USER --admin-secret ADMIN_SECRET
 ```
 
 The Compose `maintenance` profile contains the private one-shot `admin` service.
-Set `RAG_ADMIN_CREDENTIAL_DIR` and `RAG_ADMIN_VAULT_HOME` to the administrative provider paths.
+Set `RAG_ADMIN_ENV_FILE` to the env file of the administrative secrets, or use the vault.
 Run migration with `docker compose -f deployment/compose.yaml run --rm admin`.
-The example references `database_admin`, `google_client`, and `mcp_reader` contain dummy mappings.
-Provision Google consent with the host CLI and a browser on that same host.
-The consent callback listens on host loopback.
+The example secrets `database_admin_password` and `mcp_reader_token` have placeholder entries.
 
-Use a distinct unused credential reference for each MCP token.
-If database registration fails, the new token has no database authority.
-Retry with a fresh reference and remove the unused entry through the provider.
-Do not change the same vault system through another tool during token issuance.
-After file-backed credential rotation, recreate containers that bind a single credential file.
-The existing mount can retain the old file after the atomic replacement.
+The worker makes no MCP token. Make a random token of at least MCP_TOKEN_MIN_CHARACTERS (43 characters).
+Use the URL-safe text of 32 random bytes or more. Put it into the vault or the admin env file.
+Give each token its own logical secret name. `principal create` stores only the token digest.
+Give the same token to the MCP client through its own secret store.
+To change a token, revoke the principal, then register it again with the new token.
+After a change of a secret, restart the containers that read it.
 
 Use `docker compose exec app` for non-secret local maintenance.
-Use a one-shot common-image service for bootstrap, restore, or provider-specific provisioning.
+Use a one-shot common-image service for bootstrap or restore.
 Secret input uses the vault tool or protected files, never CLI values.
 A local operator must confirm destructive restore or purge operations at execution time.
 Task 1 authorizes design choices, not destruction of existing data.
@@ -195,8 +190,8 @@ Borg's archive model and command behavior are documented in [Borg create](https:
 ### Credentials and the recovery set
 
 The backup role must not receive the app's plaintext secrets merely to archive them.
-For config mode, provision an encrypted credential recovery bundle through a local operator command.
-For vault mode, preserve encrypted vault data and a documented independent administrative recovery method.
+The worker keeps no secret. Recover the secrets from the vault or from the operator's own secret store.
+Preserve encrypted vault data and a documented independent administrative recovery method.
 Keep recovery material outside the primary disk and outside ordinary application access.
 The recovery-set manifest records which credential revisions it covers, without secret values.
 A changed credential revision marks recovery coverage stale until the operator refreshes that set.
@@ -232,7 +227,7 @@ An offline or offsite copy is a future extension; no such protection is claimed 
 11. Keep the restored `.paused` marker and run citation, ACL, and retrieval smoke checks.
 12. Revalidate source access and reconcile changes since the snapshot.
 13. Keep revoked or unverifiable accounts hidden.
-14. Revoke restored MCP tokens and issue replacement tokens.
+14. Revoke restored MCP principals. Register them again with new tokens that the operator makes.
 15. Activate production paths only after all release checks pass.
 
 A backup can contain documents deleted after its snapshot.
@@ -327,7 +322,7 @@ Run `serve` for continuous imports and authenticated retrieval.
 Use the `restore` service from the `recovery` profile.
 Mount the surviving archive and an empty restore directory.
 Supply the archive configuration and a separate target configuration in `RAG_RECOVERY_CONFIG_DIR`.
-Set each credential path to its corresponding file or vault inside the recovery container.
+Give the secrets of the archive and of the target configuration with `RAG_RECOVERY_ENV_FILE` or a vault.
 Connect a fresh PostgreSQL instance with pgvector to the Compose `recovery` network.
 Use a dedicated administrative database identity for the isolated restore.
 Keep the runtime application and backup roles separate from the owner of the restored objects.

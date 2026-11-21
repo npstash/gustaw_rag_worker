@@ -38,7 +38,7 @@ All targets are unmeasured until implementation verification.
 - Image descriptions from a verified local vision model.
 - Source summaries, chunk extraction, embeddings, and local hybrid retrieval.
 - Authenticated MCP, account isolation, original links, and recording filenames.
-- Config and vault credential providers with the same interface.
+- Secrets through the secrets proxy: from the vault of the configuration, or else from environment variables.
 - A common application image and an external PostgreSQL container.
 - Compose-based builds, deployment instructions, monitoring, and encrypted Borg backups.
 

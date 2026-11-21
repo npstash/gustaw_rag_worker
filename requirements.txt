@@ -10,3 +10,6 @@ pillow-heif==0.22.0
 pydantic==2.11.3
 SQLAlchemy==2.0.40
 uvicorn==0.34.2
+# The vault tool (maya/tools/auth) needs these.
+cryptography==44.0.3
+keyring==25.6.0

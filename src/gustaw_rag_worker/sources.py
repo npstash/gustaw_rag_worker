@@ -26,7 +26,7 @@ from pydantic import Field
 
 from gustaw_rag_worker.config import GoogleAccountConfig, GoogleConfig, NextcloudConfig, RecordingConfig
 from gustaw_rag_worker.contracts import DocsLocator, EvidenceLocator, MailLocator, OriginalReference, Record, SourceEvent, SourceKind, SourcePage
-from gustaw_rag_worker.credentials import CredentialProvider
+from gustaw_rag_worker.secrets_proxy import Secrets
 
 
 @dataclass(frozen=True)
@@ -338,12 +338,12 @@ async def _stream_request(client: httpx.AsyncClient, method: str, url: str, *, m
 
 
 class NextcloudWebDAVConnector(_Inventory):
-    def __init__(self, config: NextcloudConfig, client: httpx.AsyncClient, credentials: CredentialProvider, *,
+    def __init__(self, config: NextcloudConfig, client: httpx.AsyncClient, secrets: Secrets, *,
                  max_bytes: int, missing_scans: int, source_id: str = "nextcloud", account_id: str = "nextcloud") -> None:
         super().__init__(source_id, account_id, SourceKind.PHOTO, missing_scans)
         self._config: NextcloudConfig = config
         self._client: httpx.AsyncClient = client
-        self._credentials: CredentialProvider = credentials
+        self._secrets: Secrets = secrets
         self._max_bytes: int = max_bytes
         self._root: str = config.base_url.rstrip("/") + "/" + config.webdav_root.strip("/") + "/"
         self._safe_url(self._root)
@@ -362,8 +362,8 @@ class NextcloudWebDAVConnector(_Inventory):
     async def _read(self, method: str, url: str, headers: Mapping[str, str] | None = None,
                     content: bytes | None = None) -> tuple[bytes, httpx.Headers]:
         self._safe_url(url)
-        secret = self._credentials.resolve(self._config.credential_ref)
-        auth = httpx.BasicAuth(secret.get("username"), secret.get("app_password"))
+        auth = httpx.BasicAuth(self._secrets.get_secret(self._config.username_secret),
+                               self._secrets.get_secret(self._config.app_password_secret))
         return await _request(self._client, method, url, max_bytes=self._max_bytes, auth=auth, headers=headers, content=content)
 
     async def scan(self, cursor: str | None) -> SourcePage:
@@ -429,10 +429,10 @@ class NextcloudWebDAVConnector(_Inventory):
 
 class GoogleOAuth:
     """Keep access tokens in memory for one configured account."""
-    def __init__(self, client: httpx.AsyncClient, credentials: CredentialProvider, account: GoogleAccountConfig,
+    def __init__(self, client: httpx.AsyncClient, secrets: Secrets, account: GoogleAccountConfig,
                  config: GoogleConfig, *, max_bytes: int, clock: Callable[[], float] = time.time) -> None:
         self._client: httpx.AsyncClient = client
-        self._credentials: CredentialProvider = credentials
+        self._secrets: Secrets = secrets
         self._account: GoogleAccountConfig = account
         self.account_id: str = account.id
         self._config: GoogleConfig = config
@@ -452,11 +452,12 @@ class GoogleOAuth:
                 raise SourceError("blocked_authorization")
             if self._token and self._clock() < self._expiry:
                 return self._token
-            secrets = self._credentials.resolve(self._account.credential_ref)
+            account = self._account
             try:
                 content, _ = await _request(self._client, "POST", self._config.oauth_token_url, max_bytes=self._max_bytes,
-                    data={"grant_type": "refresh_token", "client_id": secrets.get("client_id"),
-                          "client_secret": secrets.get("client_secret"), "refresh_token": secrets.get("refresh_token")})
+                    data={"grant_type": "refresh_token", "client_id": self._secrets.get_secret(account.client_id_secret),
+                          "client_secret": self._secrets.get_secret(account.client_secret_secret),
+                          "refresh_token": self._secrets.get_secret(account.refresh_token_secret)})
             except SourceError as error:
                 if error.code == "source_access_denied" or (error.code == "source_http_error" and not error.retryable):
                     self._blocked = True

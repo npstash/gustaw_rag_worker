@@ -3,3 +3,4 @@ venv/
 *.egg-info/
 .local_assets/
 *.tmp
+*.env

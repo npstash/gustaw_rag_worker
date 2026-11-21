@@ -21,7 +21,7 @@ An authenticated HTTP MCP endpoint returns evidence with original resource refer
 | [SRS](sdd/SRS.md) | Required behavior |
 | [QAS](sdd/QAS.md) | Measurable quality targets |
 | [DESIGN](sdd/DESIGN.md) | Architecture, interfaces, state, and design rationale |
-| [CONFIGURATION](sdd/CONFIGURATION.md) | Defaults, dependencies, and credential providers |
+| [CONFIGURATION](sdd/CONFIGURATION.md) | Defaults, dependencies, and secrets |
 | [OPERATIONS](sdd/OPERATIONS.md) | Deployment, backup, restore, and fault procedures |
 | [Software test plan](sdd/STP.md) | Automated tests and manual deployment procedures |
 | [VERIFICATION](sdd/VERIFICATION.md) | Acceptance checks and requirement coverage |
@@ -33,8 +33,7 @@ An authenticated HTTP MCP endpoint returns evidence with original resource refer
 
 - [Compose blueprint](deployment/compose.example.yaml)
 - [Example configuration](../../../local/configs/gustaw_rag_worker/config.example.json)
-- [Example credentials](../../../local/configs/gustaw_rag_worker/credentials.example.json)
 
-The examples contain dummy values. They are not production configuration.
+The examples contain dummy values and no secret. They are not production configuration.
 The implementation uses the deployment Compose file above. The example blueprint records the original design.
 See [implementation status](sdd/IMPLEMENTATION.md) for tested behavior and remaining work.

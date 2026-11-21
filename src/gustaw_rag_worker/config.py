@@ -1,8 +1,9 @@
-"""Validate public configuration before a component reads credentials."""
+"""Validate public configuration before a component reads secrets."""
 from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -18,8 +19,6 @@ class DeploymentConfig(Record):
     mcp_port: int = Field(ge=1, le=65535)
     source_repository: str
     source_revision: str
-    vault_library_repository: str
-    vault_library_revision: str
 
 
 class StorageConfig(Record):
@@ -45,22 +44,29 @@ class StorageConfig(Record):
         return self
 
 
-class CredentialReference(Record):
-    system: str
-    fields: tuple[str, ...]
+class SecretConfig(Record):
+    """The place of one secret: the vault entry and its key, and the environment variable."""
 
-    @model_validator(mode="after")
-    def unique_fields(self) -> CredentialReference:
-        if not self.fields or len(set(self.fields)) != len(self.fields):
-            raise ValueError("Credential fields must be unique and nonempty")
-        return self
+    entry: str | None = None
+    key: str | None = None
+    env: str | None = None
 
 
 class CredentialsConfig(Record):
-    provider: Literal["vault", "config"]
-    config_file: str
-    vault_home: str
-    references: dict[str, CredentialReference]
+    """The section `credentials` of secrets_proxy. An empty vault selects the environment."""
+
+    vault: str
+    secrets: dict[str, SecretConfig]
+
+    def section(self, names: Iterable[str]) -> dict[str, object]:
+        """The section for secrets_proxy.open_secrets with only the secrets `names`."""
+        selected: dict[str, object] = {}
+        for name in names:
+            secret = self.secrets.get(name)
+            if secret is None:
+                raise ValueError("Required secret is missing")
+            selected[name] = secret.model_dump(exclude_none=True)
+        return {"vault": self.vault, "secrets": selected}
 
 
 class DatabaseConfig(Record):
@@ -70,8 +76,8 @@ class DatabaseConfig(Record):
     schema_name: str = Field(alias="schema")
     app_user: str
     backup_user: str
-    credential_ref: str
-    backup_credential_ref: str
+    password_secret: str
+    backup_password_secret: str
     tables: tuple[str, ...]
 
     @model_validator(mode="after")
@@ -97,9 +103,8 @@ class McpConfig(Record):
     allowed_hosts: tuple[str, ...]
     allowed_origins: tuple[str, ...]
     tls_certificate: str
-    tls_credential_ref: str
+    tls_private_key_secret: str
     authentication: Literal["provisioned_bearer"]
-    token_bytes: int = Field(ge=32)
     request_bytes: int = Field(ge=1)
     requests_per_minute_per_principal: int = Field(ge=1)
     read_max_characters: int = Field(ge=1, le=999999)
@@ -119,6 +124,7 @@ class RagConfig(Record):
     candidate_limit: int = Field(ge=1, le=1000)
     rrf_k: int = Field(ge=1)
     lexical_configuration: Literal["simple"]
+    cursor_key_secret: str
 
     @model_validator(mode="after")
     def bounds(self) -> RagConfig:
@@ -168,7 +174,6 @@ class RecordingConfig(Record):
     enabled: bool
     root: str
     extensions: tuple[str, ...]
-    credential_ref: str | None
 
 
 class NextcloudConfig(Record):
@@ -176,14 +181,17 @@ class NextcloudConfig(Record):
     base_url: str
     webdav_root: str
     folders: tuple[str, ...]
-    credential_ref: str
+    username_secret: str
+    app_password_secret: str
     extensions: tuple[str, ...]
 
 
 class GoogleAccountConfig(Record):
     id: str
     email: str
-    credential_ref: str
+    client_id_secret: str
+    client_secret_secret: str
+    refresh_token_secret: str
     gmail_enabled: bool
     docs_enabled: bool
     gmail_query: str
@@ -213,7 +221,8 @@ class BrokerConfig(Record):
     agent: str
     client: str
     workspace: str
-    credential_ref: str
+    username_secret: str
+    password_secret: str
     ca_file: str
 
 
@@ -221,14 +230,15 @@ class OpenCodeConfig(Record):
     enabled: bool
     base_url: str
     api_profile: str
-    credential_ref: str
+    username_secret: str
+    password_secret: str
 
 
 class LmStudioConfig(Record):
     base_url: str
     summary_model: str
     vision_model: str
-    credential_ref: str
+    api_key_secret: str
 
 
 class OllamaConfig(Record):
@@ -237,7 +247,7 @@ class OllamaConfig(Record):
     embedding_model: str
     embedding_digest: str
     embedding_dimensions: int = Field(ge=1, le=16000)
-    credential_ref: str | None
+    api_key_secret: str | None
 
 
 class CloudflareConfig(Record):
@@ -281,7 +291,7 @@ class AudioConfig(Record):
     base_url: str
     profile: Literal["gustaw_extended", "openai"]
     model: str
-    credential_ref: str | None
+    api_key_secret: str | None
     part_max_bytes: int = Field(ge=1)
     overlap_seconds: int = Field(ge=0)
     allow_incomplete_diarization: bool
@@ -290,7 +300,7 @@ class AudioConfig(Record):
 class BackupConfig(Record):
     enabled: bool
     repository: str
-    credential_ref: str
+    passphrase_secret: str
     encryption: Literal["repokey-blake2"]
     interval_seconds: int = Field(ge=1)
     keep_daily: int = Field(ge=1)
@@ -327,9 +337,43 @@ class AppConfig(Record):
                 raise ValueError("Duplicate or empty configured identity")
         for source in self.sources.recordings:
             validate_absolute_path(source.root)
-        validate_absolute_path(self.credentials.config_file)
-        validate_absolute_path(self.credentials.vault_home)
         return self
+
+    def secret_names(self, role: Literal["app", "backup"] = "app") -> tuple[str, ...]:
+        """The names of the secrets that the processes of `role` read at their start."""
+        if role == "backup":
+            return (self.backup.passphrase_secret, self.database.backup_password_secret)
+        names: list[str | None] = [self.database.password_secret, self.mcp.tls_private_key_secret,
+                                   self.rag.cursor_key_secret, self.models.ollama.api_key_secret]
+        route = self.models.summary_route
+        if route in ("broker_local", "claude"):
+            names.extend((self.models.broker.username_secret, self.models.broker.password_secret))
+        elif route == "lm_studio":
+            names.append(self.models.lm_studio.api_key_secret)
+        elif route in ("opencode", "cloudflare"):
+            names.extend((self.models.opencode.username_secret, self.models.opencode.password_secret))
+        if any(recording.enabled for recording in self.sources.recordings):
+            names.append(self.audio.api_key_secret)
+        if self.sources.nextcloud.enabled:
+            names.extend((self.sources.nextcloud.username_secret, self.sources.nextcloud.app_password_secret,
+                          self.models.lm_studio.api_key_secret))
+        for account in self.sources.google.accounts:
+            if account.gmail_enabled or account.docs_enabled:
+                names.extend((account.client_id_secret, account.client_secret_secret, account.refresh_token_secret))
+        return tuple(dict.fromkeys(name for name in names if name is not None))
+
+    def validate_secrets(self, names: Iterable[str]) -> None:
+        """Check that the configuration gives the place of each secret for the selected provider."""
+        for name in names:
+            secret = self.credentials.secrets.get(name)
+            if secret is None:
+                raise ValueError("Required secret is missing")
+            if self.credentials.vault:
+                if secret.entry is None or secret.key is None:
+                    raise ValueError("A secret in a vault requires an entry and a key")
+                reject_placeholder(secret.entry)
+            elif secret.env is None:
+                raise ValueError("A secret without a vault requires an environment variable")
 
     def validate_production(self, role: Literal["app", "backup"] = "app") -> None:
         if self.example_only:
@@ -346,21 +390,16 @@ class AppConfig(Record):
                                self.models.ollama.base_url, self.models.ollama.embedding_model,
                                self.models.ollama.embedding_digest, self.mcp.tls_certificate,
                                self.database.app_user]
-        references: list[str | None] = [self.database.credential_ref, self.mcp.tls_credential_ref,
-                                       "cursor_signing", self.models.ollama.credential_ref]
         if self.models.summary_route == "broker_local":
             required.extend((self.models.broker.base_url, self.models.broker.agent, self.models.broker.workspace))
-            references.append(self.models.broker.credential_ref)
         elif self.models.summary_route == "ollama":
             required.append(self.models.ollama.summary_model)
         elif self.models.summary_route == "lm_studio":
             required.extend((self.models.lm_studio.base_url, self.models.lm_studio.summary_model))
-            references.append(self.models.lm_studio.credential_ref)
         elif self.models.summary_route == "opencode":
             if not self.models.opencode.enabled:
                 raise ValueError("Selected route is disabled")
             required.extend((self.models.opencode.base_url, self.models.opencode.api_profile))
-            references.append(self.models.opencode.credential_ref)
         elif self.models.summary_route == "cloudflare":
             if not self.models.cloudflare.enabled:
                 raise ValueError("Selected route is disabled")
@@ -372,29 +411,19 @@ class AppConfig(Record):
         for recording in self.sources.recordings:
             if recording.enabled:
                 required.extend((self.audio.base_url, self.audio.model, recording.root))
-                references.extend((recording.credential_ref, self.audio.credential_ref))
         if self.sources.nextcloud.enabled:
             required.extend((self.sources.nextcloud.base_url, self.models.lm_studio.base_url,
                              self.models.lm_studio.vision_model))
-            references.extend((self.sources.nextcloud.credential_ref, self.models.lm_studio.credential_ref))
         for account in self.sources.google.accounts:
             if account.gmail_enabled or account.docs_enabled:
                 required.extend((account.id, account.email, self.sources.google.cloud_project_id))
                 required.extend((self.sources.google.oauth_authorize_url, self.sources.google.oauth_token_url,
                                  self.sources.google.gmail_base_url, self.sources.google.drive_base_url,
                                  self.sources.google.docs_base_url))
-                references.append(account.credential_ref)
         if self.backup.enabled:
             if self.storage.primary_uuid == self.storage.backup_uuid:
                 raise ValueError("Primary and backup disks must differ")
-        for reference in references:
-            if reference is None:
-                continue
-            mapping = self.credentials.references.get(reference)
-            if mapping is None:
-                raise ValueError("Required credential reference is missing")
-            if self.credentials.provider == "vault":
-                required.append(mapping.system)
+        self.validate_secrets(self.secret_names("app"))
         if not self.mcp.allowed_hosts:
             raise ValueError("MCP requires an explicit host allowlist")
         if urlsplit(self.mcp.public_url).scheme != "https":
@@ -418,12 +447,7 @@ class AppConfig(Record):
             reject_placeholder(value)
         validate_absolute_path(self.backup.repository)
         validate_absolute_path(self.backup.staging_root)
-        for reference in (self.backup.credential_ref, self.database.backup_credential_ref):
-            mapping = self.credentials.references.get(reference)
-            if mapping is None:
-                raise ValueError("Required backup credential reference is missing")
-            if self.credentials.provider == "vault":
-                reject_placeholder(mapping.system)
+        self.validate_secrets(self.secret_names("backup"))
 
 
 def validate_absolute_path(value: str) -> None:

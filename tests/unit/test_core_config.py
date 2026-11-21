@@ -1,15 +1,14 @@
-"""Check strict public configuration and credential boundaries."""
+"""Check strict public configuration and the boundaries of the secrets."""
 from __future__ import annotations
 
-import json
+import os
 from pathlib import Path
-from collections.abc import Mapping
 
 import pytest
 from pydantic import ValidationError
 
-from gustaw_rag_worker.config import AppConfig, CredentialReference, load_config
-from gustaw_rag_worker.credentials import ConfigCredentialProvider, CredentialError, VaultCredentialProvider
+from gustaw_rag_worker.config import AppConfig, CredentialsConfig, SecretConfig, load_config
+from gustaw_rag_worker.secrets_proxy import SecretError
 
 EXAMPLE: Path = Path(__file__).resolve().parents[5] / "local/configs/gustaw_rag_worker/config.example.json"
 
@@ -33,72 +32,62 @@ def test_backup_does_not_require_application_credentials() -> None:
     config = load_config(EXAMPLE, production=False)
     backup = config.backup.model_copy(update={"enabled": True})
     storage = config.storage.model_copy(update={"primary_uuid": "primary-uuid", "primary_marker": "primary", "backup_uuid": "backup-uuid", "backup_marker": "backup"})
-    credentials = config.credentials.model_copy(update={"provider": "config", "references": {
-        "database_backup": CredentialReference(system="backup-db", fields=("password",)),
-        "borg": CredentialReference(system="backup-borg", fields=("passphrase",)),
-    }})
+    credentials = CredentialsConfig(vault="", secrets={
+        config.database.backup_password_secret: SecretConfig(env="RAG_DATABASE_BACKUP_PASSWORD"),
+        config.backup.passphrase_secret: SecretConfig(env="RAG_BORG_PASSPHRASE"),
+    })
     production = config.model_copy(update={"example_only": False, "backup": backup, "storage": storage, "credentials": credentials})
     production.validate_production(role="backup")
     with pytest.raises(ValueError):
         production.validate_production(role="app")
 
 
-@pytest.mark.parametrize("provider_kind", ("config", "vault"))
-def test_credential_provider_contract(provider_kind: str, tmp_path: Path) -> None:
-    references = {"service": CredentialReference(system="test-service", fields=("password",))}
-    values: dict[str, str] = {"password": "fixture-value-with-no-authority"}
-    path = tmp_path / "credentials.json"
-    path.write_text(json.dumps({"service": values}))
-    path.chmod(0o600)
-
-    def loader(system: str, vault_home: Path) -> Mapping[str, str]:
-        assert system == "test-service"
-        assert vault_home == tmp_path
-        return values
-
-    provider = ConfigCredentialProvider(path, references) if provider_kind == "config" else VaultCredentialProvider(tmp_path, references, loader)
-    bundle = provider.resolve("service")
-    assert bundle.get("password") == values["password"]
-    assert values["password"] not in repr(bundle)
-    with pytest.raises(CredentialError, match="missing"):
-        provider.resolve("absent")
-    values["password"] = "DUMMY_DO_NOT_USE"
-    path.write_text(json.dumps({"service": values}))
-    with pytest.raises(CredentialError, match="invalid"):
-        provider.resolve("service")
+def test_example_names_the_place_of_each_secret() -> None:
+    config = load_config(EXAMPLE, production=False)
+    assert config.credentials.vault == ""
+    for role in ("app", "backup"):
+        config.validate_secrets(config.secret_names(role))
+    envs = [secret.env for secret in config.credentials.secrets.values()]
+    assert all(env is not None and env.startswith("RAG_") for env in envs) and len(set(envs)) == len(envs)
+    with pytest.raises(ValueError, match="placeholder"):
+        config.model_copy(update={"credentials": config.credentials.model_copy(update={"vault": "vault-rag_worker"})}).validate_secrets(
+            config.secret_names("backup"))
+    with pytest.raises(ValueError, match="missing"):
+        config.validate_secrets(("absent",))
 
 
-def test_config_credentials_reject_public_permissions_and_symlinks(tmp_path: Path) -> None:
-    path = tmp_path / "credentials.json"
-    path.write_text('{"service":{"password":"fixture-value"}}')
-    path.chmod(0o644)
-    refs = {"service": CredentialReference(system="test-service", fields=("password",))}
-    with pytest.raises(CredentialError, match="invalid"):
-        ConfigCredentialProvider(path, refs).resolve("service")
-    path.chmod(0o600)
-    linked = tmp_path / "linked.json"
-    linked.symlink_to(path)
-    with pytest.raises(CredentialError):
-        ConfigCredentialProvider(linked, refs).resolve("service")
+def test_environment_secrets_of_a_role_without_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from gustaw_rag_worker import __main__ as cli
+
+    config = load_config(EXAMPLE, production=False)
+    passphrase = tmp_path / "passphrase"
+    passphrase.write_text("fixture-passphrase-with-no-authority\n", encoding="utf-8")
+    monkeypatch.setenv("RAG_DATABASE_BACKUP_PASSWORD", "fixture-password-with-no-authority")
+    monkeypatch.setenv("RAG_BORG_PASSPHRASE_FILE", str(passphrase))
+    monkeypatch.setenv("RAG_DATABASE_PASSWORD", "fixture-application-value")
+
+    def no_lookup(name: str) -> Path:
+        raise AssertionError("the environment provider needs no dependency lookup")
+
+    monkeypatch.setattr(cli, "find_dependency", no_lookup)
+    secrets = cli.open_secrets(config, config.secret_names("backup"))
+    assert secrets.get_secret(config.database.backup_password_secret) == "fixture-password-with-no-authority"
+    assert secrets.get_secret(config.backup.passphrase_secret) == "fixture-passphrase-with-no-authority"
+    assert "RAG_DATABASE_BACKUP_PASSWORD" not in os.environ and "RAG_BORG_PASSPHRASE_FILE" not in os.environ
+    assert os.environ["RAG_DATABASE_PASSWORD"] == "fixture-application-value"
+    with pytest.raises(SecretError):
+        secrets.get_secret(config.database.password_secret)
+    with pytest.raises(SecretError):
+        cli.open_secrets(config, config.secret_names("backup"))
 
 
-def test_vault_revision_changes_on_rotation(tmp_path: Path) -> None:
-    values: dict[str, str] = {"password": "fixture-first"}
-
-    def loader(system: str, vault_home: Path) -> Mapping[str, str]:
-        return values
-
-    provider = VaultCredentialProvider(tmp_path, {"service": CredentialReference(system="test", fields=("password",))}, loader)
-    first = provider.resolve("service").provider_revision
-    assert provider.resolve("service").provider_revision == first
-    values["password"] = "fixture-second"
-    assert provider.resolve("service").provider_revision != first
-
-
-def test_vault_adapter_uses_verified_credstore_fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_vault_secrets_come_from_the_vault_found_by_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
     import sys
     from typing import Protocol, cast
+
+    from gustaw_rag_worker import __main__ as cli
+    from gustaw_rag_worker import secrets_proxy
     from gustaw_rag_worker.dependencies import find
 
     class FakeStore(Protocol):
@@ -108,16 +97,53 @@ def test_vault_adapter_uses_verified_credstore_fake(tmp_path: Path, monkeypatch:
         def __call__(self, home: Path) -> FakeStore: ...
 
     project = Path(__file__).resolve().parents[2]
-    dependency = find("maya-agent-kit", start=project)
-    monkeypatch.syspath_prepend(str(dependency / "tools/auth/src"))
+    kit = find("maya-agent-kit", start=project)
+    monkeypatch.syspath_prepend(str(kit / "tools/auth/src"))
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
     fake = importlib.import_module("credstore_fake")
+    config = load_config(EXAMPLE, production=False)
+    refs = config.credentials.secrets
+    passphrase, password = refs[config.backup.passphrase_secret], refs[config.database.backup_password_secret]
+    secrets = {name: ref.model_copy(update={"entry": "fixture " + name}) for name, ref in refs.items()}
+    config = config.model_copy(update={"credentials": CredentialsConfig(vault="vault-rag_worker", secrets=secrets)})
+    vault_home = tmp_path / "vault-rag_worker"
     factory = cast(FakeFactory, getattr(fake, "Store"))
-    factory(tmp_path).set_system("test-service", secrets={"password": "fixture-value-with-no-authority"})
-    monkeypatch.setitem(sys.modules, "credstore", fake)
-    provider = VaultCredentialProvider(tmp_path, {"service": CredentialReference(system="test-service", fields=("password",))})
-    assert provider.resolve("service").get("password") == "fixture-value-with-no-authority"
-    assert (project / "src/gustaw_rag_worker/dependencies.py").read_bytes() == (dependency / "rules/submodule-dependencies.py").read_bytes()
+    factory(vault_home).set_system("fixture " + config.backup.passphrase_secret, secrets={passphrase.key or "": "fixture-vault-passphrase"})
+    factory(vault_home).set_system("fixture " + config.database.backup_password_secret, secrets={password.key or "": "fixture-vault-password"})
+    found: list[str] = []
+    loaded: list[Path] = []
+
+    def lookup(name: str) -> Path:
+        found.append(name)
+        return vault_home if name == "vault-rag_worker" else tmp_path / name
+
+    def load(tool_dir: Path) -> secrets_proxy.GetCredential:
+        loaded.append(tool_dir)
+        return cast(secrets_proxy.GetCredential, getattr(fake, "get_credential"))
+
+    monkeypatch.setattr(cli, "find_dependency", lookup)
+    monkeypatch.setattr(secrets_proxy, "load_get_credential", load)
+    monkeypatch.setenv("RAG_BORG_PASSPHRASE", "fixture-environment-value")
+    opened = cli.open_secrets(config, config.secret_names("backup"))
+    assert opened.get_secret(config.backup.passphrase_secret) == "fixture-vault-passphrase"
+    assert opened.get_secret(config.database.backup_password_secret) == "fixture-vault-password"
+    assert found == ["vault-rag_worker", "maya-agent-kit"]
+    assert loaded == [tmp_path / "maya-agent-kit" / "tools" / "auth"]
+    assert os.environ["RAG_BORG_PASSPHRASE"] == "fixture-environment-value"
+    with pytest.raises(SecretError):
+        cli.open_secrets(config, (config.database.password_secret,))
+
+
+def test_reference_code_copies_are_unchanged() -> None:
+    from gustaw_rag_worker.dependencies import find
+
+    project = Path(__file__).resolve().parents[2]
+    kit = find("maya-agent-kit", start=project)
+    package = project / "src/gustaw_rag_worker"
+    assert (package / "dependencies.py").read_bytes() == (kit / "rules/submodule-dependencies.py").read_bytes()
+    assert (package / "secrets_proxy.py").read_bytes() == (kit / "tools/auth/src/secrets_proxy.py").read_bytes()
+    sections = [line for line in (project / "dependencies.txt").read_text(encoding="utf-8").splitlines() if line.startswith("[")]
+    assert sections == ["[maya-agent-kit]", "[vault-rag_worker]"]
 
 
 @pytest.mark.parametrize(

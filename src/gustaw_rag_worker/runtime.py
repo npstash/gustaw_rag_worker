@@ -1,4 +1,4 @@
-"""Compose validated credentials, source connectors, and model routes."""
+"""Compose validated secrets, source connectors, and model routes."""
 from __future__ import annotations
 
 import asyncio
@@ -23,12 +23,12 @@ from gustaw_rag_worker.agent_routes import OpenCodeTransport, reserve_cloud_requ
 from gustaw_rag_worker.broker import BrokerModelAdapter
 from gustaw_rag_worker.config import AppConfig
 from gustaw_rag_worker.contracts import EvidenceChunk, PhotoDescription, Record, Summary, TranscriptTurn
-from gustaw_rag_worker.credentials import CredentialProvider
 from gustaw_rag_worker.models import LocalModelAdapter, ModelAdapter, ModelError
 from gustaw_rag_worker.sources import (
     GoogleDocsConnector, GoogleOAuth, GmailConnector, LocalRecordingConnector,
     NextcloudWebDAVConnector, SourceConnector,
 )
+from gustaw_rag_worker.secrets_proxy import Secrets
 
 
 ModelOperation = Literal["summary", "vision", "audio", "embedding"]
@@ -148,13 +148,13 @@ async def require_local_endpoint(endpoint: str) -> None:
         raise ModelError("cloud_route_forbidden")
 
 
-def _headers(credentials: CredentialProvider, reference: str | None) -> dict[str, str]:
-    if reference is None:
+def _headers(secrets: Secrets, name: str | None) -> dict[str, str]:
+    if name is None:
         return {}
-    return {"Authorization": "Bearer " + credentials.resolve(reference).get("api_key")}
+    return {"Authorization": "Bearer " + secrets.get_secret(name)}
 
 
-def connectors(config: AppConfig, credentials: CredentialProvider, client: httpx.AsyncClient) -> dict[str, SourceConnector]:
+def connectors(config: AppConfig, secrets: Secrets, client: httpx.AsyncClient) -> dict[str, SourceConnector]:
     output: dict[str, SourceConnector] = {}
     for recording in config.sources.recordings:
         if recording.enabled:
@@ -164,12 +164,12 @@ def connectors(config: AppConfig, credentials: CredentialProvider, client: httpx
             )
             output[source.source_id] = source
     if config.sources.nextcloud.enabled:
-        source = NextcloudWebDAVConnector(config.sources.nextcloud, client, credentials,
+        source = NextcloudWebDAVConnector(config.sources.nextcloud, client, secrets,
             max_bytes=config.worker.source_max_bytes, missing_scans=config.worker.missing_complete_scans)
         output[source.source_id] = source
     for account in config.sources.google.accounts:
         if account.gmail_enabled or account.docs_enabled:
-            oauth: GoogleOAuth = GoogleOAuth(client, credentials, account, config.sources.google,
+            oauth: GoogleOAuth = GoogleOAuth(client, secrets, account, config.sources.google,
                                              max_bytes=config.worker.source_max_bytes)
             if account.gmail_enabled:
                 source = GmailConnector(account, config.sources.google, oauth,
@@ -216,9 +216,9 @@ class PinnedLocalTransport(httpx.AsyncBaseTransport):
 class ConfiguredModelAdapter:
     """Check each independent route immediately before its request."""
 
-    def __init__(self, config: AppConfig, credentials: CredentialProvider, capability_path: Path) -> None:
+    def __init__(self, config: AppConfig, secrets: Secrets, capability_path: Path) -> None:
         self.config: AppConfig = config
-        self.credentials: CredentialProvider = credentials
+        self.secrets: Secrets = secrets
         self.capability_path: Path = capability_path
 
     @asynccontextmanager
@@ -241,18 +241,18 @@ class ConfiguredModelAdapter:
         audio_headers: dict[str, str] = {}
         if operation == "summary":
             if route == "ollama":
-                text_headers = _headers(self.credentials, config.models.ollama.credential_ref)
+                text_headers = _headers(self.secrets, config.models.ollama.api_key_secret)
             elif route == "lm_studio":
-                text_headers = _headers(self.credentials, config.models.lm_studio.credential_ref)
+                text_headers = _headers(self.secrets, config.models.lm_studio.api_key_secret)
             elif route in ("cloudflare", "claude"):
                 cap = config.models.cloudflare.daily_request_cap if route == "cloudflare" else config.models.claude.daily_request_cap
                 reserve_cloud_request(Path(config.storage.data_root) / "quotas" / "requests.db", route, cap)
         elif operation == "vision":
-            vision_headers = _headers(self.credentials, config.models.lm_studio.credential_ref)
+            vision_headers = _headers(self.secrets, config.models.lm_studio.api_key_secret)
         elif operation == "audio":
-            audio_headers = _headers(self.credentials, config.audio.credential_ref)
+            audio_headers = _headers(self.secrets, config.audio.api_key_secret)
         else:
-            embedding_headers = _headers(self.credentials, config.models.ollama.credential_ref)
+            embedding_headers = _headers(self.secrets, config.models.ollama.api_key_secret)
         async with httpx.AsyncClient(transport=PinnedLocalTransport(), trust_env=False,
                                      timeout=config.worker.http_timeout_seconds) as client:
             local: LocalModelAdapter = LocalModelAdapter(
@@ -268,16 +268,18 @@ class ConfiguredModelAdapter:
                 embedding_headers=embedding_headers, audio_headers=audio_headers,
             )
             if operation == "summary" and route in ("opencode", "cloudflare"):
-                auth = self.credentials.resolve(config.models.opencode.credential_ref)
-                async with httpx.AsyncClient(transport=PinnedLocalTransport(), trust_env=False, auth=httpx.BasicAuth(auth.get("username"), auth.get("password"))) as upstream:
+                auth = httpx.BasicAuth(self.secrets.get_secret(config.models.opencode.username_secret),
+                                       self.secrets.get_secret(config.models.opencode.password_secret))
+                async with httpx.AsyncClient(transport=PinnedLocalTransport(), trust_env=False, auth=auth) as upstream:
                     async with httpx.AsyncClient(transport=OpenCodeTransport(upstream, text_url, text_model, config.models.broker.agent)) as translated:
                         local.client = translated
                         yield local
             elif operation == "summary" and route in ("broker_local", "claude"):
-                credential = self.credentials.resolve(config.models.broker.credential_ref)
+                broker_auth = httpx.BasicAuth(self.secrets.get_secret(config.models.broker.username_secret),
+                                              self.secrets.get_secret(config.models.broker.password_secret))
                 context: ssl.SSLContext = ssl.create_default_context(cafile=config.models.broker.ca_file)
                 async with httpx.AsyncClient(transport=PinnedLocalTransport(context), trust_env=False,
-                    auth=httpx.BasicAuth(credential.get("username"), credential.get("password"))) as broker_client:
+                    auth=broker_auth) as broker_client:
                     yield BrokerModelAdapter(local, broker_client, base_url=config.models.broker.base_url,
                         agent=text_model, workspace=config.models.broker.workspace,
                         client_id=config.models.broker.client, state_root=Path(config.storage.data_root) / "broker-sessions",
@@ -303,9 +305,9 @@ class ConfiguredModelAdapter:
 
 
 @asynccontextmanager
-async def model_runtime(config: AppConfig, credentials: CredentialProvider,
+async def model_runtime(config: AppConfig, secrets: Secrets,
                         capability_path: Path) -> AsyncIterator[ModelAdapter]:
-    yield ConfiguredModelAdapter(config, credentials, capability_path)
+    yield ConfiguredModelAdapter(config, secrets, capability_path)
 
 
 @asynccontextmanager

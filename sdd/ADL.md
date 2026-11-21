@@ -31,3 +31,14 @@ The commit field records the repository HEAD when the actions were applied.
 - 20261116-25 GPT-6 c68ba2c8843d Maintain independent credential recovery coverage for restored data.
 - 20261116-26 GPT-6 c68ba2c8843d Validate physical storage identity before writes and suppress deletion inference after incomplete scans.
 - 20261116-27 GPT-6 c68ba2c8843d Revalidate source permissions and rotate restored MCP tokens before production recovery activation.
+- 20261121-01 Nestor ebd0f2062eab Read each secret only through an unchanged copy of secrets_proxy.py of maya-agent-kit.
+- 20261121-02 Nestor ebd0f2062eab Configure secrets as credentials.vault and a map of logical secret names to vault entry, key, and environment variable.
+- 20261121-03 Nestor ebd0f2062eab Find the vault and the vault tool by name with dependencies.txt; use the vault if credentials.vault is set, else the environment, without fallback.
+- 20261121-04 Nestor ebd0f2062eab Load the vault tool from the folder that the dependency lookup finds; install no part of maya-agent-kit.
+- 20261121-05 Nestor ebd0f2062eab The worker never writes, creates, generates, rotates, or stores a secret; it reads only given secrets.
+- 20261121-06 Opus-5.5 ebd0f2062eab Each process reads only the secrets of its command at its start; a missing secret stops the process.
+- 20261121-07 Opus-5.5 ebd0f2062eab The operator creates the database roles and their passwords; migrate only restricts the existing roles and makes the schema.
+- 20261121-08 Opus-5.5 ebd0f2062eab Register an MCP principal with a given token secret and store only its digest; reject a token shorter than 43 characters.
+- 20261121-09 Opus-5.5 ebd0f2062eab Read the Google OAuth client and refresh token as given secrets; remove the consent command; block an account that gets a replacement refresh token.
+- 20261121-10 Opus-5.5 ebd0f2062eab Put dependencies.txt beside the code in the image; a host with a vault mounts the vault and the vault tool there.
+- 20261121-11 Opus-5.5 ebd0f2062eab Without a vault, give the secrets of each Compose role with its own env file.

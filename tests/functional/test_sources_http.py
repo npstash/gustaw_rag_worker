@@ -7,22 +7,25 @@ from pathlib import Path
 
 import httpx
 import pytest
-from pydantic import SecretStr
-
 from gustaw_rag_worker.config import GoogleAccountConfig, GoogleConfig, NextcloudConfig
-from gustaw_rag_worker.credentials import SecretBundle
+from gustaw_rag_worker.secrets_proxy import SecretError, Secrets
 from gustaw_rag_worker.sources import GmailConnector, GoogleDocsConnector, GoogleOAuth, NextcloudWebDAVConnector, SourceError
 
 
-class Credentials:
-    def resolve(self, reference: str) -> SecretBundle:
-        values: dict[str, str] = {"client_id": "client", "client_secret": "secret", "refresh_token": reference,
-                                  "username": "user", "app_password": "password"}
-        return SecretBundle(fields={key: SecretStr(value) for key, value in values.items()}, provider_revision="1")
+class Credentials(Secrets):
+    VALUES: dict[str, str] = {"personal_client_id": "client", "personal_client_secret": "secret",
+                              "personal_refresh_token": "personal", "nextcloud_username": "user",
+                              "nextcloud_app_password": "password"}
+
+    def get_secret(self, name: str) -> str:
+        if name not in self.VALUES:
+            raise SecretError("the configuration names no secret " + repr(name))
+        return self.VALUES[name]
 
 
 def _account() -> GoogleAccountConfig:
-    return GoogleAccountConfig(id="personal", email="user@example.test", credential_ref="personal", gmail_enabled=True,
+    return GoogleAccountConfig(id="personal", email="user@example.test", client_id_secret="personal_client_id",
+        client_secret_secret="personal_client_secret", refresh_token_secret="personal_refresh_token", gmail_enabled=True,
         docs_enabled=True, gmail_query="-in:trash -in:spam", drive_folders=(), shared_drive_ids=())
 
 
@@ -173,7 +176,8 @@ def test_oauth_rotation_blocks_and_tokens_remain_per_account() -> None:
 
 def _webdav() -> NextcloudConfig:
     return NextcloudConfig(enabled=True, base_url="https://nextcloud.test", webdav_root="/remote.php/dav/files/user",
-        folders=("Photos",), credential_ref="nextcloud", extensions=("jpg",))
+        folders=("Photos",), username_secret="nextcloud_username", app_password_secret="nextcloud_app_password",
+        extensions=("jpg",))
 
 
 def _xml(href: str = "/remote.php/dav/files/user/Photos/a.jpg") -> bytes:

@@ -6,8 +6,6 @@ x-application-image: &application-image
   image: ${RAG_IMAGE:-gustaw_rag_worker:design-only}
   build:
     context: ${RAG_GIT_CONTEXT:-https://example.invalid/gustaw_rag_worker.git#REPLACE_COMMIT}
-    additional_contexts:
-      vault_library: ${VAULT_LIBRARY_GIT_CONTEXT:-https://example.invalid/maya-agent-kit.git#REPLACE_COMMIT}
     pull: true
 
 services:
@@ -26,6 +24,9 @@ services:
       - "${RAG_LAN_IP:-192.0.2.15}:8443:8443/tcp"
     extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [state, outbound]
+    env_file:
+      - path: ${RAG_APP_ENV_FILE:-./rag_app.env}
+        required: false
     depends_on:
       db:
         condition: service_healthy
@@ -43,15 +44,6 @@ services:
         source: ${RAG_CONFIG_DIR:?Set a non-secret configuration directory}
         target: /run/config
         read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${RAG_APP_CREDENTIAL_FILE:?Set the private app credential file path}
-        target: /run/secrets/rag_credentials.json
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${RAG_APP_VAULT_HOME:?Set the role-specific vault home path}
-        target: /run/vault
         bind: {create_host_path: false}
     healthcheck:
       test: ["CMD", "gustaw-rag-worker", "health", "--local"]
@@ -93,6 +85,9 @@ services:
     mem_limit: 1g
     tmpfs: ["/tmp", "/run/private:mode=0700,uid=10001,gid=10001"]
     networks: [state]
+    env_file:
+      - path: ${RAG_BACKUP_ENV_FILE:-./rag_backup.env}
+        required: false
     depends_on:
       db:
         condition: service_healthy
@@ -114,15 +109,6 @@ services:
         source: ${RAG_CONFIG_DIR:?Set a non-secret configuration directory}
         target: /run/config
         read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${RAG_BACKUP_CREDENTIAL_FILE:?Set the private backup credential file path}
-        target: /run/secrets/rag_credentials.json
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${RAG_BACKUP_VAULT_HOME:?Set the role-specific vault home path}
-        target: /run/vault
         bind: {create_host_path: false}
 
 networks:

@@ -13,7 +13,6 @@ import sqlite3
 from typing import cast
 from unittest.mock import Mock, create_autospec
 
-from pydantic import SecretStr
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -23,7 +22,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from gustaw_rag_worker.backup import BackupManager, CommandResult, SubprocessExecutor
 from gustaw_rag_worker.artifacts import FileArtifactStore
 from gustaw_rag_worker.config import load_config
-from gustaw_rag_worker.credentials import CredentialProvider, SecretBundle
+from gustaw_rag_worker.secrets_proxy import Secrets
 from gustaw_rag_worker.storage import MountIdentity, StorageChecker, StorageError
 from gustaw_rag_worker.contracts import Principal, SourceEvent, SourceKind, SourcePage, OriginalReference
 from gustaw_rag_worker.repository import PostgresRepository
@@ -50,6 +49,18 @@ class DatabaseExecutor(SubprocessExecutor):
         return CommandResult(0)
 
 
+class RecordedSecrets(Secrets):
+    """Give one fixture value for each secret name and record the names."""
+
+    def __init__(self, value: str) -> None:
+        self.value: str = value
+        self.names: list[str] = []
+
+    def get_secret(self, name: str) -> str:
+        self.names.append(name)
+        return self.value
+
+
 def manager(root: Path, executor: DatabaseExecutor) -> BackupManager:
     example = Path(__file__).resolve().parents[5] / "local/configs/gustaw_rag_worker/config.example.json"
     config = load_config(example, production=False)
@@ -58,16 +69,12 @@ def manager(root: Path, executor: DatabaseExecutor) -> BackupManager:
                                                 "primary_marker": "primary", "backup_marker": "backup", "minimum_free_bytes": 1})
     backup = config.backup.model_copy(update={"enabled": True, "repository": str(root / "backup" / "borg" / "gustaw_rag_worker"),
                                              "staging_root": str(root / "primary" / "staging")})
-    config = config.model_copy(update={"example_only": False, "storage": storage, "backup": backup,
-                                       "credentials": config.credentials.model_copy(update={"provider": "config"})})
-    provider_mock = create_autospec(CredentialProvider, instance=True)
-    provider_mock.resolve.return_value = SecretBundle(fields={"password": SecretStr("fixture-no-authority"),
-                                                              "passphrase": SecretStr("fixture-no-authority")}, provider_revision="fixture")
+    config = config.model_copy(update={"example_only": False, "storage": storage, "backup": backup})
     checker_mock = create_autospec(StorageChecker, instance=True)
     checker_mock.check.return_value = (MountIdentity(root / "primary", root.stat().st_dev, "primary", "uuid-one"),)
     checker_mock.check_backup.return_value = MountIdentity(root / "backup", root.stat().st_dev, "backup", "uuid-two")
     artifact_store = FileArtifactStore(root / "primary" / "artifacts")
-    return BackupManager(config, cast(CredentialProvider, provider_mock), cast(PostgresRepository, create_autospec(PostgresRepository, instance=True)),
+    return BackupManager(config, RecordedSecrets("fixture-no-authority"), cast(PostgresRepository, create_autospec(PostgresRepository, instance=True)),
                          artifact_store, executor=executor, storage_checker=cast(StorageChecker, checker_mock))
 
 
@@ -248,18 +255,15 @@ def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, 
                 await connection.execute(text(f"CREATE DATABASE {target_name}"))
             async with target_engine.begin() as connection:
                 await connection.execute(text("CREATE EXTENSION vector"))
-            target_database = backup.config.database.model_copy(update={"name": target_name, "credential_ref": "fresh-target"})
-            target_provider = create_autospec(CredentialProvider, instance=True)
-            target_provider.resolve.return_value = SecretBundle(
-                fields={"password": SecretStr("isolated-database-fixture")}, provider_revision="restore-fixture"
-            )
+            target_database = backup.config.database.model_copy(update={"name": target_name, "password_secret": "fresh-target"})
+            target_provider = RecordedSecrets("isolated-database-fixture")
             primary = Path(backup.config.storage.data_root)
             primary.rename(tmp_path / "removed-primary")
             cast(Mock, backup.storage_checker.check).side_effect = StorageError("Primary missing")
             backup.repository = None
             backup.artifacts = None
             restored = await backup.restore(result.archive, tmp_path / "restore-real", target_database, isolated=True,
-                                            target_credentials=cast(CredentialProvider, target_provider))
+                                            target_secrets=target_provider)
             with closing(sqlite3.connect((restored.target / "quotas" / "requests.db").as_uri() + "?mode=ro", uri=True)) as quota_copy:
                 assert quota_copy.execute("SELECT uses FROM quota").fetchall() == [(8,)]
             inventory = json.loads((restored.target / "manifest.json").read_bytes())["files"]
@@ -272,8 +276,7 @@ def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, 
             assert (restored_broker / (identity + ".lock")).read_bytes() == b""
             assert not restored.recovery_ready
             assert not primary.exists()
-            assert target_provider.resolve.call_count == 2
-            target_provider.resolve.assert_called_with("fresh-target")
+            assert target_provider.names == ["fresh-target", "fresh-target"]
             assert (restored.target / ".paused").is_file()
             assert (restored.target / "artifacts" / digest[:2] / digest).read_bytes() == b"real borg artifact"
             assert [command[1] for command in executor.commands if command[0] == "borg"] == [

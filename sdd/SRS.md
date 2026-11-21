@@ -95,7 +95,8 @@ The deployment shall expose no project listener to the LAN except the authentica
 The MCP service shall enforce principal permissions before reading document content or metadata.
 
 ### REQ-028 — Credential providers
-The application shall support interchangeable config and vault credential providers.
+The application shall read each secret through the secrets proxy: from the configured vault, or else from environment variables.
+The application shall not write, create, generate, rotate, or store a secret.
 
 ### REQ-029 — Secret handling
 The application shall exclude credentials from model prompts, logs, images, source control, and retrieval results.

@@ -17,7 +17,7 @@ def test_local_stability_replay_and_complete_removal(tmp_path: Path) -> None:
     path.write_bytes(b"audio")
     clock: list[float] = [100.0]
     connector = LocalRecordingConnector(RecordingConfig(id="phone", enabled=True, root=str(tmp_path),
-        extensions=("m4a",), credential_ref=None), stable_seconds=60, max_bytes=100, missing_scans=2, clock=lambda: clock[0])
+        extensions=("m4a",)), stable_seconds=60, max_bytes=100, missing_scans=2, clock=lambda: clock[0])
     first = asyncio.run(connector.scan(None))
     assert not first.events
     clock[0] = 160.0
@@ -40,7 +40,7 @@ def test_local_disappearing_root_cannot_propose_deletion(tmp_path: Path) -> None
     root = tmp_path / "root"
     root.mkdir()
     connector = LocalRecordingConnector(RecordingConfig(id="phone", enabled=True, root=str(root),
-        extensions=("m4a",), credential_ref=None), stable_seconds=1, max_bytes=100, missing_scans=2)
+        extensions=("m4a",)), stable_seconds=1, max_bytes=100, missing_scans=2)
     page = asyncio.run(connector.scan(None))
     root.rmdir()
     with pytest.raises(SourceError, match="recording_root_unavailable"):
@@ -52,7 +52,7 @@ def test_local_fetch_refuses_changed_file_and_symlink(tmp_path: Path) -> None:
     path.write_bytes(b"first")
     clock: list[float] = [1.0]
     connector = LocalRecordingConnector(RecordingConfig(id="phone", enabled=True, root=str(tmp_path),
-        extensions=(".wav",), credential_ref=None), stable_seconds=1, max_bytes=100, missing_scans=2, clock=lambda: clock[0])
+        extensions=(".wav",)), stable_seconds=1, max_bytes=100, missing_scans=2, clock=lambda: clock[0])
     first = asyncio.run(connector.scan(None))
     clock[0] = 2.0
     stable = asyncio.run(connector.scan(first.next_cursor))
@@ -126,7 +126,7 @@ def test_local_oversized_file_does_not_block_healthy_discovery(tmp_path: Path) -
     (tmp_path / "small.wav").write_bytes(b"ok")
     clock: list[float] = [1.0]
     connector = LocalRecordingConnector(RecordingConfig(id="phone", enabled=True, root=str(tmp_path),
-        extensions=("wav",), credential_ref=None), stable_seconds=1, max_bytes=2, missing_scans=2, clock=lambda: clock[0])
+        extensions=("wav",)), stable_seconds=1, max_bytes=2, missing_scans=2, clock=lambda: clock[0])
     first = asyncio.run(connector.scan(None))
     clock[0] = 2.0
     stable = asyncio.run(connector.scan(first.next_cursor))

@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,18 +21,17 @@ from pydantic import SecretStr
 
 from gustaw_rag_worker.artifacts import FileArtifactStore
 from gustaw_rag_worker.backup import BackupError, BackupManager
+from gustaw_rag_worker import dependencies, secrets_proxy
 from gustaw_rag_worker.config import AppConfig, load_config
-from gustaw_rag_worker.credentials import CredentialProvider, credential_provider
 from gustaw_rag_worker.gateway import create_gateway
 from gustaw_rag_worker.media import FFmpegMediaProcessor
 from gustaw_rag_worker.models import ModelError
 from gustaw_rag_worker.pipeline import WorkerPipeline, embedding_profile_id, processing_profile_id
-from gustaw_rag_worker.provisioning import (
-    ProvisioningError, bootstrap_database, credential_administrator, generate_mcp_token, provision_google_account,
-)
+from gustaw_rag_worker.provisioning import ProvisioningError, bootstrap_database, mcp_token_digest
 from gustaw_rag_worker.repository import PostgresRepository, database_engine
 from gustaw_rag_worker.retrieval import HttpRetrievalClient, RetrievalService, create_internal_app
 from gustaw_rag_worker.runtime import connectors, model_runtime, validate_capabilities
+from gustaw_rag_worker.secrets_proxy import Secrets
 from gustaw_rag_worker.storage import StorageChecker, StorageError
 
 
@@ -45,9 +45,9 @@ class Arguments(argparse.Namespace):
     local: bool
     isolated: bool
     id: str | None
-    credential_ref: str | None
+    token_secret: str | None
     admin_user: str | None
-    admin_credential_ref: str | None
+    admin_secret: str | None
     source: list[str]
     archive: str | None
     target: Path | None
@@ -59,7 +59,7 @@ class Arguments(argparse.Namespace):
 def parser() -> argparse.ArgumentParser:
     result: argparse.ArgumentParser = argparse.ArgumentParser(prog="gustaw-rag-worker")
     result.add_argument("command", choices=["serve", "worker", "internal", "mcp", "storage-check", "config", "doctor", "health",
-        "migrate", "status", "sources", "jobs", "principal", "credentials", "reindex", "backup-init", "backup-now",
+        "migrate", "status", "sources", "jobs", "principal", "reindex", "backup-init", "backup-now",
         "backup-scheduler", "backup-status", "backup-list", "restore"])
     result.add_argument("action", nargs="?")
     result.add_argument("--config", type=Path, default=Path("/run/config/config.json"))
@@ -71,8 +71,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--once", action="store_true")
     result.add_argument("--id")
     result.add_argument("--admin-user")
-    result.add_argument("--admin-credential-ref")
-    result.add_argument("--credential-ref")
+    result.add_argument("--admin-secret")
+    result.add_argument("--token-secret")
     result.add_argument("--source", action="append", default=[])
     result.add_argument("--archive")
     result.add_argument("--target", type=Path)
@@ -89,6 +89,34 @@ def _required(value: str | None, name: str) -> str:
     if not value:
         raise ValueError("Missing " + name)
     return value
+
+
+def find_dependency(name: str) -> Path:
+    """The folder of the repository `name`, from dependencies.txt of the project or of the image."""
+    return dependencies.find(name, Path(__file__).resolve().parent)
+
+
+def open_secrets(config: AppConfig, names: Iterable[str]) -> Secrets:
+    """Read the secrets `names` at the start, from the vault of the configuration or from the environment."""
+    selected: tuple[str, ...] = tuple(dict.fromkeys(names))
+    config.validate_secrets(selected)
+    return secrets_proxy.open_secrets(config.credentials.section(selected), find_dependency)
+
+
+def _command_secrets(arguments: Arguments, config: AppConfig) -> tuple[str, ...]:
+    """The secrets of a command. A process gets only the secrets that its command uses."""
+    if arguments.command in ("internal", "worker", "mcp"):
+        return config.secret_names("app")
+    if arguments.command.startswith("backup"):
+        return config.secret_names("backup")
+    if arguments.command == "restore":
+        return (config.backup.passphrase_secret,)
+    if arguments.command in ("migrate", "principal"):
+        names: list[str] = [_required(arguments.admin_secret, "administrator secret")]
+        if arguments.command == "principal" and arguments.action == "create":
+            names.append(_required(arguments.token_secret, "MCP token secret"))
+        return tuple(names)
+    return (config.database.password_secret,)
 
 
 async def _supervise(arguments: Arguments) -> int:
@@ -169,56 +197,46 @@ async def execute(arguments: Arguments) -> int:
         async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
             response: httpx.Response = await client.get("http://" + config.rag.internal_bind + "/internal/health")
             return 0 if response.status_code == 200 else 1
-    if arguments.command in ("sources", "jobs", "principal", "credentials", "reindex", "migrate"):
+    if arguments.command in ("sources", "jobs", "principal", "reindex", "migrate"):
         config.validate_production()
     if (production and arguments.command != "restore") or arguments.command in ("sources", "migrate"):
         StorageChecker(config.storage).check(require_backup=role == "backup")
     if arguments.command == "serve":
         return await _supervise(arguments)
-    credentials: CredentialProvider = credential_provider(config.credentials)
     if arguments.command == "restore":
         if not arguments.isolated or arguments.target is None or arguments.restore_config is None:
             raise ValueError("Restore requires --isolated, --target and --restore-config")
         target_config = load_config(arguments.restore_config, production=False)
-        recovery = BackupManager(config, credentials, None, None)
+        recovery = BackupManager(config, open_secrets(config, _command_secrets(arguments, config)), None, None)
         restored = await recovery.restore(_required(arguments.archive, "archive"), arguments.target,
                                           target_config.database, isolated=True,
-                                          target_credentials=credential_provider(target_config.credentials))
+                                          target_secrets=open_secrets(target_config, (target_config.database.password_secret,)))
         emit(asdict(restored))
-        return 0
-    if arguments.command == "credentials":
-        if arguments.action != "provision":
-            raise ValueError("Use credentials provision")
-        account_id = _required(arguments.id, "Google account id")
-        google = config.sources.google
-        account = next((item for item in google.accounts if item.id == account_id), None)
-        if account is None:
-            raise ProvisioningError("Unknown Google account")
-        result = await provision_google_account(google, account, credentials, credential_administrator(config.credentials),
-                                               _required(arguments.credential_ref, "OAuth client credential reference"))
-        emit(asdict(result))
         return 0
     database = config.database
     if arguments.command in ("migrate", "principal"):
         admin_user = _required(arguments.admin_user, "database administrator")
-        admin_ref = _required(arguments.admin_credential_ref, "administrator credential reference")
-        if admin_user in (database.app_user, database.backup_user) or admin_ref in (database.credential_ref, database.backup_credential_ref):
-            raise ProvisioningError("Use a separate administrative role and credential reference")
+        admin_secret = _required(arguments.admin_secret, "administrator secret")
+        if admin_user in (database.app_user, database.backup_user) or admin_secret in (database.password_secret, database.backup_password_secret):
+            raise ProvisioningError("Use a separate administrative role and secret")
+        secrets: Secrets = open_secrets(config, _command_secrets(arguments, config))
         if arguments.command == "migrate":
-            emit(asdict(await bootstrap_database(config, credentials, admin_user, admin_ref)))
+            emit(asdict(await bootstrap_database(config, secrets, admin_user, admin_secret)))
             return 0
-        database = database.model_copy(update={"app_user": admin_user, "credential_ref": admin_ref})
+        database = database.model_copy(update={"app_user": admin_user, "password_secret": admin_secret})
+    else:
+        secrets = open_secrets(config, _command_secrets(arguments, config))
     if role == "backup":
-        database = database.model_copy(update={"app_user": database.backup_user, "credential_ref": database.backup_credential_ref})
-    engine: AsyncEngine = database_engine(database, credentials)
+        database = database.model_copy(update={"app_user": database.backup_user, "password_secret": database.backup_password_secret})
+    engine: AsyncEngine = database_engine(database, secrets)
     repository: PostgresRepository = PostgresRepository(engine, database.schema_name, config.worker.source_access_ttl_seconds)
     try:
-        return await _connected(arguments, config, credentials, engine, repository)
+        return await _connected(arguments, config, secrets, engine, repository)
     finally:
         await engine.dispose()
 
 
-async def _connected(arguments: Arguments, config: AppConfig, credentials: CredentialProvider,
+async def _connected(arguments: Arguments, config: AppConfig, secrets: Secrets,
                      engine: AsyncEngine, repository: PostgresRepository) -> int:
     if arguments.command == "status":
         emit({"jobs": await repository.job_counts(), "index_generation": await repository.index_generation(),
@@ -250,10 +268,8 @@ async def _connected(arguments: Arguments, config: AppConfig, credentials: Crede
         if arguments.action == "revoke":
             await repository.revoke_principal(principal_id)
         elif arguments.action == "create":
-            reference: str = _required(arguments.credential_ref, "token credential reference")
-            token = generate_mcp_token(credential_administrator(config.credentials),
-                                            reference, config.mcp.token_bytes)
-            await repository.provision_principal(principal_id, token.token_digest,
+            digest: str = mcp_token_digest(secrets.get_secret(_required(arguments.token_secret, "MCP token secret")))
+            await repository.provision_principal(principal_id, digest,
                 datetime.now(timezone.utc) + timedelta(days=config.mcp.token_ttl_days), source_ids=tuple(arguments.source))
         else:
             raise ValueError("Use principal create or principal revoke")
@@ -261,7 +277,7 @@ async def _connected(arguments: Arguments, config: AppConfig, credentials: Crede
         return 0
     artifacts: FileArtifactStore = FileArtifactStore(Path(config.storage.data_root) / "artifacts")
     if arguments.command.startswith("backup"):
-        manager: BackupManager = BackupManager(config, credentials, repository, artifacts)
+        manager: BackupManager = BackupManager(config, secrets, repository, artifacts)
         if arguments.command == "backup-init":
             await manager.initialize_repository()
             emit({"backup_repository": "initialized", "recovery_key_export_required": True})
@@ -286,7 +302,7 @@ async def _connected(arguments: Arguments, config: AppConfig, credentials: Crede
         if arguments.command == "mcp":
             service = HttpRetrievalClient(client, "http://" + config.rag.internal_bind)
             gateway = create_gateway(service, repository, config.mcp)
-            key: str = credentials.resolve(config.mcp.tls_credential_ref).get("private_key_pem")
+            key: str = secrets.get_secret(config.mcp.tls_private_key_secret)
             with os.fdopen(os.memfd_create("mcp-tls", os.MFD_CLOEXEC), "wb") as private:
                 os.fchmod(private.fileno(), 0o600)
                 private.write(key.encode())
@@ -296,10 +312,10 @@ async def _connected(arguments: Arguments, config: AppConfig, credentials: Crede
                     ssl_keyfile=f"/proc/self/fd/{private.fileno()}", ssl_certfile=config.mcp.tls_certificate, access_log=False, log_level="warning"))
                 await server.serve()
             return 0
-        async with model_runtime(config, credentials, capability_path) as models:
+        async with model_runtime(config, secrets, capability_path) as models:
             if arguments.command == "internal":
                 retrieval = RetrievalService(repository, models, config.rag, embedding_profile_id(config),
-                    SecretStr(credentials.resolve("cursor_signing").get("key")), read_max_characters=config.mcp.read_max_characters)
+                    SecretStr(secrets.get_secret(config.rag.cursor_key_secret)), read_max_characters=config.mcp.read_max_characters)
                 app = create_internal_app(retrieval, repository)
                 host, _, port = config.rag.internal_bind.rpartition(":")
                 server = uvicorn.Server(uvicorn.Config(app, host=host, port=int(port), access_log=False, log_level="warning"))
@@ -309,7 +325,7 @@ async def _connected(arguments: Arguments, config: AppConfig, credentials: Crede
                 media = FFmpegMediaProcessor(models, Path(config.storage.data_root) / ".media",
                     part_bytes=config.audio.part_max_bytes, overlap_seconds=config.audio.overlap_seconds,
                     timeout=float(config.worker.audio_timeout_seconds), max_pixels=config.worker.image_max_pixels)
-                worker = WorkerPipeline(repository, artifacts, connectors(config, credentials, client), models, config, media,
+                worker = WorkerPipeline(repository, artifacts, connectors(config, secrets, client), models, config, media,
                     storage_check=StorageChecker(config.storage).check)
                 if arguments.once:
                     emit({"processed": await worker.run_once()})

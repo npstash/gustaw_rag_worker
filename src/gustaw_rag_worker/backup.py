@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from gustaw_rag_worker.artifacts import FileArtifactStore
 from gustaw_rag_worker.config import AppConfig, DatabaseConfig
-from gustaw_rag_worker.credentials import CredentialProvider
+from gustaw_rag_worker.secrets_proxy import Secrets
 from gustaw_rag_worker.repository import PostgresRepository
 from gustaw_rag_worker.storage import StorageChecker
 
@@ -104,7 +104,7 @@ class BackupService(Protocol):
     def status(self, now: datetime | None = None) -> dict[str, object]: ...
     async def initialize_repository(self) -> None: ...
     async def restore(self, archive: str, target: Path, target_database: DatabaseConfig, *,
-                      isolated: bool = False, target_credentials: CredentialProvider | None = None) -> RestoreResult: ...
+                      isolated: bool = False, target_secrets: Secrets | None = None) -> RestoreResult: ...
 
 
 def _write(path: Path, content: bytes) -> None:
@@ -238,11 +238,11 @@ async def _snapshot_broker(data_root: Path, stage: Path) -> None:
 
 
 class BackupManager:
-    def __init__(self, config: AppConfig, credentials: CredentialProvider, repository: PostgresRepository | None,
+    def __init__(self, config: AppConfig, secrets: Secrets, repository: PostgresRepository | None,
                  artifacts: FileArtifactStore | None, *, executor: CommandExecutor | None = None,
                  storage_checker: StorageChecker | None = None) -> None:
         self.config: AppConfig = config
-        self.credentials: CredentialProvider = credentials
+        self.secrets: Secrets = secrets
         self.repository: PostgresRepository | None = repository
         self.artifacts: FileArtifactStore | None = artifacts
         self.executor: CommandExecutor = executor or SubprocessExecutor()
@@ -285,7 +285,7 @@ class BackupManager:
                 "TMPDIR": str(root)}
 
     async def _borg(self, arguments: tuple[str, ...], cwd: Path, *, working_root: Path | None = None) -> bytes:
-        passphrase = self.credentials.resolve(self.config.backup.credential_ref).get("passphrase")
+        passphrase = self.secrets.get_secret(self.config.backup.passphrase_secret)
         if "\n" in passphrase or "\x00" in passphrase:
             raise BackupError("Borg credential has an invalid format")
         descriptor = os.memfd_create("borg-passphrase", flags=os.MFD_CLOEXEC)
@@ -304,10 +304,10 @@ class BackupManager:
 
     @contextmanager
     def _postgres_environment(self, database: DatabaseConfig, *, restore: bool = False,
-                              target_credentials: CredentialProvider | None = None,
+                              target_secrets: Secrets | None = None,
                               working_root: Path | None = None) -> Iterator[tuple[dict[str, str], int]]:
-        credentials = target_credentials if target_credentials is not None else self.credentials
-        password = credentials.resolve(database.credential_ref if restore else database.backup_credential_ref).get("password")
+        secrets = target_secrets if target_secrets is not None else self.secrets
+        password = secrets.get_secret(database.password_secret if restore else database.backup_password_secret)
         user = database.app_user if restore else database.backup_user
         values = (database.host, str(database.port), database.name, user, password)
         if any("\n" in value or "\r" in value or "\x00" in value for value in values):
@@ -326,9 +326,9 @@ class BackupManager:
 
     async def _postgres(self, executable: str, database: DatabaseConfig, arguments: tuple[str, ...],
                         cwd: Path, *, restore: bool = False,
-                        target_credentials: CredentialProvider | None = None) -> None:
+                        target_secrets: Secrets | None = None) -> None:
         user = database.app_user if restore else database.backup_user
-        with self._postgres_environment(database, restore=restore, target_credentials=target_credentials,
+        with self._postgres_environment(database, restore=restore, target_secrets=target_secrets,
                                         working_root=cwd if restore else None) as (environment, descriptor):
             result = await self.executor.run((executable, "--host", database.host, "--port", str(database.port),
                                               "--username", user, "--dbname", database.name, "--no-password", *arguments),
@@ -536,7 +536,7 @@ class BackupManager:
             raise BackupError("Snapshot verification failed") from None
 
     async def restore(self, archive: str, target: Path, target_database: DatabaseConfig, *,
-                      isolated: bool = False, target_credentials: CredentialProvider | None = None) -> RestoreResult:
+                      isolated: bool = False, target_secrets: Secrets | None = None) -> RestoreResult:
         if not isolated:
             raise BackupError("Restore requires an explicit isolated target")
         if not archive.startswith(self.config.backup.archive_prefix) or re.fullmatch(r"[A-Za-z0-9_-]+", archive) is None:
@@ -556,8 +556,8 @@ class BackupManager:
         self.config.validate_production(role="backup")
         self._check_archive_configuration()
         self.storage_checker.check_backup()
-        credentials = target_credentials if target_credentials is not None else self.credentials
-        password = credentials.resolve(target_database.credential_ref).get("password")
+        secrets = target_secrets if target_secrets is not None else self.secrets
+        password = secrets.get_secret(target_database.password_secret)
         url = URL.create("postgresql+asyncpg", username=target_database.app_user, password=password,
                          host=target_database.host, port=target_database.port, database=target_database.name)
         engine = create_async_engine(url, hide_parameters=True)
@@ -581,7 +581,7 @@ class BackupManager:
                     _write(broker_root / (identity + ".lock"), b"")
             await self._postgres("pg_restore", target_database,
                                  ("--exit-on-error", "--single-transaction", "--no-owner", "--no-privileges", str(target / "database.dump")),
-                                 target, restore=True, target_credentials=credentials)
+                                 target, restore=True, target_secrets=secrets)
             restored_repository = PostgresRepository(engine, target_database.schema_name)
             restored_artifacts = FileArtifactStore(target / "artifacts")
             async with restored_repository.backup_snapshot() as snapshot:
