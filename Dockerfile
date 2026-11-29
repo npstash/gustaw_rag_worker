@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1.7
-ARG PYTHON_BASE=python:3.12-slim-bookworm
-FROM ${PYTHON_BASE}
+# The digest pins the base image. A new base image: set its digest. Commit, then deploy.
+ARG BASE_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+LABEL gustaw.base.image=${BASE_IMAGE}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends borgbackup ffmpeg postgresql-client ca-certificates \
