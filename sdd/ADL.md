@@ -42,3 +42,4 @@ The commit field records the repository HEAD when the actions were applied.
 - 20261121-09 Opus-5.5 ebd0f2062eab Read the Google OAuth client and refresh token as given secrets; remove the consent command; block an account that gets a replacement refresh token.
 - 20261121-10 Opus-5.5 ebd0f2062eab Put dependencies.txt beside the code in the image; a host with a vault mounts the vault and the vault tool there.
 - 20261121-11 Opus-5.5 ebd0f2062eab Without a vault, give the secrets of each Compose role with its own env file.
+- 20261129-01 Nestor 3ad939107ede Each environment variable of the project, also each secret variable and each Compose variable, starts with GUSTAW_RAG_WORKER_

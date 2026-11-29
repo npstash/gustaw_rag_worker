@@ -33,8 +33,8 @@ def test_backup_does_not_require_application_credentials() -> None:
     backup = config.backup.model_copy(update={"enabled": True})
     storage = config.storage.model_copy(update={"primary_uuid": "primary-uuid", "primary_marker": "primary", "backup_uuid": "backup-uuid", "backup_marker": "backup"})
     credentials = CredentialsConfig(vault="", secrets={
-        config.database.backup_password_secret: SecretConfig(env="RAG_DATABASE_BACKUP_PASSWORD"),
-        config.backup.passphrase_secret: SecretConfig(env="RAG_BORG_PASSPHRASE"),
+        config.database.backup_password_secret: SecretConfig(env="GUSTAW_RAG_WORKER_DATABASE_BACKUP_PASSWORD"),
+        config.backup.passphrase_secret: SecretConfig(env="GUSTAW_RAG_WORKER_BORG_PASSPHRASE"),
     })
     production = config.model_copy(update={"example_only": False, "backup": backup, "storage": storage, "credentials": credentials})
     production.validate_production(role="backup")
@@ -48,7 +48,7 @@ def test_example_names_the_place_of_each_secret() -> None:
     for role in ("app", "backup"):
         config.validate_secrets(config.secret_names(role))
     envs = [secret.env for secret in config.credentials.secrets.values()]
-    assert all(env is not None and env.startswith("RAG_") for env in envs) and len(set(envs)) == len(envs)
+    assert all(env is not None and env.startswith("GUSTAW_RAG_WORKER_") for env in envs) and len(set(envs)) == len(envs)
     with pytest.raises(ValueError, match="placeholder"):
         config.model_copy(update={"credentials": config.credentials.model_copy(update={"vault": "vault-rag_worker"})}).validate_secrets(
             config.secret_names("backup"))
@@ -62,9 +62,9 @@ def test_environment_secrets_of_a_role_without_fallback(monkeypatch: pytest.Monk
     config = load_config(EXAMPLE, production=False)
     passphrase = tmp_path / "passphrase"
     passphrase.write_text("fixture-passphrase-with-no-authority\n", encoding="utf-8")
-    monkeypatch.setenv("RAG_DATABASE_BACKUP_PASSWORD", "fixture-password-with-no-authority")
-    monkeypatch.setenv("RAG_BORG_PASSPHRASE_FILE", str(passphrase))
-    monkeypatch.setenv("RAG_DATABASE_PASSWORD", "fixture-application-value")
+    monkeypatch.setenv("GUSTAW_RAG_WORKER_DATABASE_BACKUP_PASSWORD", "fixture-password-with-no-authority")
+    monkeypatch.setenv("GUSTAW_RAG_WORKER_BORG_PASSPHRASE_FILE", str(passphrase))
+    monkeypatch.setenv("GUSTAW_RAG_WORKER_DATABASE_PASSWORD", "fixture-application-value")
 
     def no_lookup(name: str) -> Path:
         raise AssertionError("the environment provider needs no dependency lookup")
@@ -73,8 +73,8 @@ def test_environment_secrets_of_a_role_without_fallback(monkeypatch: pytest.Monk
     secrets = cli.open_secrets(config, config.secret_names("backup"))
     assert secrets.get_secret(config.database.backup_password_secret) == "fixture-password-with-no-authority"
     assert secrets.get_secret(config.backup.passphrase_secret) == "fixture-passphrase-with-no-authority"
-    assert "RAG_DATABASE_BACKUP_PASSWORD" not in os.environ and "RAG_BORG_PASSPHRASE_FILE" not in os.environ
-    assert os.environ["RAG_DATABASE_PASSWORD"] == "fixture-application-value"
+    assert "GUSTAW_RAG_WORKER_DATABASE_BACKUP_PASSWORD" not in os.environ and "GUSTAW_RAG_WORKER_BORG_PASSPHRASE_FILE" not in os.environ
+    assert os.environ["GUSTAW_RAG_WORKER_DATABASE_PASSWORD"] == "fixture-application-value"
     with pytest.raises(SecretError):
         secrets.get_secret(config.database.password_secret)
     with pytest.raises(SecretError):
@@ -123,13 +123,13 @@ def test_vault_secrets_come_from_the_vault_found_by_name(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(cli, "find_dependency", lookup)
     monkeypatch.setattr(secrets_proxy, "load_get_credential", load)
-    monkeypatch.setenv("RAG_BORG_PASSPHRASE", "fixture-environment-value")
+    monkeypatch.setenv("GUSTAW_RAG_WORKER_BORG_PASSPHRASE", "fixture-environment-value")
     opened = cli.open_secrets(config, config.secret_names("backup"))
     assert opened.get_secret(config.backup.passphrase_secret) == "fixture-vault-passphrase"
     assert opened.get_secret(config.database.backup_password_secret) == "fixture-vault-password"
     assert found == ["vault-rag_worker", "maya-agent-kit"]
     assert loaded == [tmp_path / "maya-agent-kit" / "tools" / "auth"]
-    assert os.environ["RAG_BORG_PASSPHRASE"] == "fixture-environment-value"
+    assert os.environ["GUSTAW_RAG_WORKER_BORG_PASSPHRASE"] == "fixture-environment-value"
     with pytest.raises(SecretError):
         cli.open_secrets(config, (config.database.password_secret,))
 

@@ -147,20 +147,20 @@ Each configuration key that needs a secret names its logical secret, e.g. `datab
 
 | Secret | Configuration key | Variable |
 | --- | --- | --- |
-| `database_password` | `database.password_secret` | `RAG_DATABASE_PASSWORD` |
-| `database_backup_password` | `database.backup_password_secret` | `RAG_DATABASE_BACKUP_PASSWORD` |
-| `database_admin_password` | CLI option `--admin-secret` | `RAG_DATABASE_ADMIN_PASSWORD` |
-| `mcp_tls_private_key` | `mcp.tls_private_key_secret` | `RAG_MCP_TLS_PRIVATE_KEY` |
-| `mcp_reader_token` | CLI option `--token-secret` | `RAG_MCP_READER_TOKEN` |
-| `cursor_signing_key` | `rag.cursor_key_secret` | `RAG_CURSOR_SIGNING_KEY` |
-| `nextcloud_username`, `nextcloud_app_password` | `sources.nextcloud.username_secret`, `app_password_secret` | `RAG_NEXTCLOUD_USERNAME`, `RAG_NEXTCLOUD_APP_PASSWORD` |
-| `google_personal_client_id`, `_client_secret`, `_refresh_token` | `client_id_secret`, `client_secret_secret`, `refresh_token_secret` of an account | `RAG_GOOGLE_PERSONAL_CLIENT_ID`, `_CLIENT_SECRET`, `_REFRESH_TOKEN` |
-| `broker_username`, `broker_password` | `models.broker.username_secret`, `password_secret` | `RAG_BROKER_USERNAME`, `RAG_BROKER_PASSWORD` |
-| `opencode_username`, `opencode_password` | `models.opencode.username_secret`, `password_secret` | `RAG_OPENCODE_USERNAME`, `RAG_OPENCODE_PASSWORD` |
-| `lm_studio_api_key` | `models.lm_studio.api_key_secret` | `RAG_LM_STUDIO_API_KEY` |
-| `ollama_api_key` | `models.ollama.api_key_secret` (optional) | `RAG_OLLAMA_API_KEY` |
-| `audio_api_key` | `audio.api_key_secret` (optional) | `RAG_AUDIO_API_KEY` |
-| `borg_passphrase` | `backup.passphrase_secret` | `RAG_BORG_PASSPHRASE` |
+| `database_password` | `database.password_secret` | `GUSTAW_RAG_WORKER_DATABASE_PASSWORD` |
+| `database_backup_password` | `database.backup_password_secret` | `GUSTAW_RAG_WORKER_DATABASE_BACKUP_PASSWORD` |
+| `database_admin_password` | CLI option `--admin-secret` | `GUSTAW_RAG_WORKER_DATABASE_ADMIN_PASSWORD` |
+| `mcp_tls_private_key` | `mcp.tls_private_key_secret` | `GUSTAW_RAG_WORKER_MCP_TLS_PRIVATE_KEY` |
+| `mcp_reader_token` | CLI option `--token-secret` | `GUSTAW_RAG_WORKER_MCP_READER_TOKEN` |
+| `cursor_signing_key` | `rag.cursor_key_secret` | `GUSTAW_RAG_WORKER_CURSOR_SIGNING_KEY` |
+| `nextcloud_username`, `nextcloud_app_password` | `sources.nextcloud.username_secret`, `app_password_secret` | `GUSTAW_RAG_WORKER_NEXTCLOUD_USERNAME`, `GUSTAW_RAG_WORKER_NEXTCLOUD_APP_PASSWORD` |
+| `google_personal_client_id`, `_client_secret`, `_refresh_token` | `client_id_secret`, `client_secret_secret`, `refresh_token_secret` of an account | `GUSTAW_RAG_WORKER_GOOGLE_PERSONAL_CLIENT_ID`, `_CLIENT_SECRET`, `_REFRESH_TOKEN` |
+| `broker_username`, `broker_password` | `models.broker.username_secret`, `password_secret` | `GUSTAW_RAG_WORKER_BROKER_USERNAME`, `GUSTAW_RAG_WORKER_BROKER_PASSWORD` |
+| `opencode_username`, `opencode_password` | `models.opencode.username_secret`, `password_secret` | `GUSTAW_RAG_WORKER_OPENCODE_USERNAME`, `GUSTAW_RAG_WORKER_OPENCODE_PASSWORD` |
+| `lm_studio_api_key` | `models.lm_studio.api_key_secret` | `GUSTAW_RAG_WORKER_LM_STUDIO_API_KEY` |
+| `ollama_api_key` | `models.ollama.api_key_secret` (optional) | `GUSTAW_RAG_WORKER_OLLAMA_API_KEY` |
+| `audio_api_key` | `audio.api_key_secret` (optional) | `GUSTAW_RAG_WORKER_AUDIO_API_KEY` |
+| `borg_passphrase` | `backup.passphrase_secret` | `GUSTAW_RAG_WORKER_BORG_PASSPHRASE` |
 
 The `REPLACE_*` entries are placeholders, not authorized existing vault system names.
 Only `RAZER18 LM Studio` comes from the repository's approved system-name register.

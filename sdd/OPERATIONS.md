@@ -77,7 +77,7 @@ A release without resolved pins cannot pass deployment validation.
 
 The blueprint deliberately requires non-secret path variables.
 Each role reads only the secrets of its command; see [CONFIGURATION.md](CONFIGURATION.md).
-Without a vault, give each role its own env file: `RAG_APP_ENV_FILE`, `RAG_BACKUP_ENV_FILE`, `RAG_ADMIN_ENV_FILE`, `RAG_RECOVERY_ENV_FILE`.
+Without a vault, give each role its own env file: `GUSTAW_RAG_WORKER_APP_ENV_FILE`, `GUSTAW_RAG_WORKER_BACKUP_ENV_FILE`, `GUSTAW_RAG_WORKER_ADMIN_ENV_FILE`, `GUSTAW_RAG_WORKER_RECOVERY_ENV_FILE`.
 Put only the variables of that role into its file. Give the file the mode 600.
 With a vault, add the vault mounts with `compose.override.yaml`.
 Validate agreement between Compose ports, mounted paths, and the application configuration before startup.
@@ -118,7 +118,7 @@ python -m gustaw_rag_worker principal revoke --id ID --admin-user USER --admin-s
 ```
 
 The Compose `maintenance` profile contains the private one-shot `admin` service.
-Set `RAG_ADMIN_ENV_FILE` to the env file of the administrative secrets, or use the vault.
+Set `GUSTAW_RAG_WORKER_ADMIN_ENV_FILE` to the env file of the administrative secrets, or use the vault.
 Run migration with `docker compose -f deployment/compose.yaml run --rm admin`.
 The example secrets `database_admin_password` and `mcp_reader_token` have placeholder entries.
 
@@ -295,7 +295,7 @@ Use the project's [Compose file](../deployment/compose.yaml) for deployment.
 For remote builds, supply this context with a published commit in this workspace repository:
 
 ```text
-RAG_GIT_CONTEXT=https://github.com/npstash/personal_workspace.git#<commit>:projects/gustaw/gustaw_rag_worker
+GUSTAW_RAG_WORKER_GIT_CONTEXT=https://github.com/npstash/personal_workspace.git#<commit>:projects/gustaw/gustaw_rag_worker
 ```
 
 Choose a PostgreSQL image with pgvector and the PostgreSQL major version supported by the image's dump client.
@@ -321,8 +321,8 @@ Run `serve` for continuous imports and authenticated retrieval.
 
 Use the `restore` service from the `recovery` profile.
 Mount the surviving archive and an empty restore directory.
-Supply the archive configuration and a separate target configuration in `RAG_RECOVERY_CONFIG_DIR`.
-Give the secrets of the archive and of the target configuration with `RAG_RECOVERY_ENV_FILE` or a vault.
+Supply the archive configuration and a separate target configuration in `GUSTAW_RAG_WORKER_RECOVERY_CONFIG_DIR`.
+Give the secrets of the archive and of the target configuration with `GUSTAW_RAG_WORKER_RECOVERY_ENV_FILE` or a vault.
 Connect a fresh PostgreSQL instance with pgvector to the Compose `recovery` network.
 Use a dedicated administrative database identity for the isolated restore.
 Keep the runtime application and backup roles separate from the owner of the restored objects.
