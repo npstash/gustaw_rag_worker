@@ -129,7 +129,6 @@ They do not establish complete hardware performance or release acceptance.
 These procedures require isolated test accounts and storage.
 Do not run destructive fault tests against the only surviving dataset.
 Record results and artifacts under `.local_assets/`.
-Release measurements remain unverified until their procedure has an execution record.
 Use the canonical values in CONFIGURATION and QAS.
 
 | Test | Description | Requirement or QAS |
