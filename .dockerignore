@@ -1,8 +1,0 @@
-.git
-.venv
-.local_assets
-__pycache__
-*.pyc
-*.egg-info
-tests
-sdd
