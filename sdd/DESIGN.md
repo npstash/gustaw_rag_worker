@@ -1,305 +1,314 @@
 # Design — gustaw_rag_worker
 
-The implementation status and verification results appear in [IMPLEMENTATION.md](IMPLEMENTATION.md).
-Runtime defaults are defined in [CONFIGURATION.md](CONFIGURATION.md).
-External facts and integration evidence are linked in [SOURCES.md](SOURCES.md).
-
 ## 1. Overview
 
-The worker imports personal evidence and feeds an embedded local RAG service.
-Authenticated agents retrieve evidence through MCP, with references to the original resources.
-
-The baseline includes the RAG backend because no existing RAG product or API was specified.
-A replaceable RAG interface permits a later external backend without changing source connectors.
+The worker indexes personal recordings, photos, mail, and documents in a local retrieval service.
+Authenticated agents can retrieve evidence and find its original source.
 
 ## 2. Architectural drivers
 
-- Functional behavior: [SRS.md](SRS.md).
-- Quality targets: [QAS.md](QAS.md).
-- Ubuntu Server on the target host; shared compute with existing audio and model services.
-- Configurable primary USB storage and a separate backup USB disk.
-- One application image; dependency images may run separately.
-- MCP is the only LAN listener owned by this project.
-- Cloud model processing is opt-in. Direct Google source access remains allowed.
-- Source data can contain malicious instructions and sensitive personal information.
+- The [SRS](SRS.md) defines source access, evidence extraction, publication, retrieval, and recovery.
+- The [QAS](QAS.md) defines the limits for freshness, search, authorization, recovery, evidence quality, and resource use.
+- The target host shares compute capacity with existing audio and model services.
+- Sources can contain sensitive data and instructions. The worker treats source content as evidence.
+- Model processing stays local unless the operator explicitly permits a cloud route.
+- The worker uses one application image, configurable primary storage, and a separate backup disk.
 
-## 3. System context — C4 level 1
+## 3. System context (C4 level 1)
 
 ```mermaid
 flowchart LR
-    O[Operator] -->|local CLI through Docker| R[gustaw_rag_worker]
-    A[LAN agents] -->|authenticated MCP over HTTPS| R
-    R -->|read files| F[Phone recording storage]
-    R -->|read photos over WebDAV HTTPS| N[Nextcloud AIO]
-    R -->|OAuth and read-only HTTPS APIs| G[Gmail and Google Docs]
-    R -->|audio multipart HTTP| T[Local audio service]
-    R -->|HTTPS commands and SSE| B[Agent Broker]
-    B -->|provider API| C[OpenCode or Claude SDK]
-    C -->|model API| M[LM Studio, Ollama, or allowed cloud]
-    R -->|vision and embeddings HTTP API| L[Local model services]
-    R -->|encrypted archives on mounted filesystem| U[Backup USB disk]
+    O[Operator] -->|local administration, container CLI| R
+    A[Authorized agent] -->|retrieve evidence, MCP over HTTPS| R
+    subgraph S[Project boundary]
+        R[gustaw_rag_worker]
+    end
+    R -->|read recordings, filesystem| F[(Recording store)]
+    R -->|read photos, WebDAV over HTTPS| N[Nextcloud AIO]
+    R -->|read selected accounts, OAuth over HTTPS| G[Gmail, Drive and Docs]
+    R -->|transcribe audio, multipart HTTP| T[Local audio service]
+    R -->|request summaries, HTTPS and SSE| B[Agent Broker]
+    B -->|run a session, provider API| C[OpenCode or Claude SDK]
+    R -->|request text, session API| D[Optional direct OpenCode]
+    D -->|request generation, model API| M[Local model or permitted cloud service]
+    C -->|request generation, model API| M
+    R -->|request local vision and embeddings, HTTP API| L[Local model services]
+    R -->|write encrypted Borg archives, filesystem| U[(Backup disk)]
 ```
 
-Existing services are dependencies, not components administered by gustaw_rag_worker.
-The worker does not start, stop, or reconfigure Agent Broker, OpenCode, or Nextcloud.
-Original resource links do not grant access to the corresponding source system.
+The operator manages the external services and grants source access.
+A result identifies the original resource. The source system controls access to that resource.
 
-## 4. Containers — C4 level 2
+## 4. Containers (C4 level 2)
 
 ```mermaid
 flowchart TB
-    A[LAN agent] -->|HTTPS MCP| API
-    subgraph APP[Application container: common Python image]
-        API[MCP gateway process] -->|HTTP on container loopback| RAG[RAG service process]
-        W[Worker process] -->|HTTP on container loopback| RAG
-        W -->|atomic file writes| S[(Immutable artifact store)]
+    A[Agent] -->|read evidence, MCP over HTTPS| G
+    subgraph APP[Application container, Python]
+        G[MCP gateway] -->|read, loopback HTTP| R[RAG service]
+        W[Worker] -->|stage and publish, loopback HTTP| R
     end
-    RAG -->|SQL on private Docker network| DB[(PostgreSQL with pgvector)]
-    W -->|SQL queue and source state| DB
-    subgraph BK[Backup container: same application image]
-        B[Backup scheduler and Borg] -->|read pinned artifacts| S
-    end
-    B -->|SQL snapshot and maintenance coordination| DB
-    B -->|encrypted filesystem archive| USB[(Separate backup USB disk)]
-    W -->|outbound requests| E[Source and model dependencies]
-    RAG -->|query embeddings| E
+    W -->|store originals and outputs, filesystem| F[(Immutable artifacts)]
+    W -->|commit events and jobs, SQL| DB[(PostgreSQL and pgvector)]
+    R -->|authorize and rank, SQL| DB
+    W -->|fetch and extract, source and model APIs| E[External dependencies]
+    R -->|embed queries, HTTP| E
+    B[Backup container, common image] -->|export consistent snapshot, SQL| DB
+    B -->|read pinned objects, filesystem| F
+    B -->|write encrypted archives, Borg| USB[(Separate disk)]
 ```
 
-The application uses typed Python, FastAPI, Uvicorn, and the official MCP Python SDK.
-The image contains the matching PostgreSQL client, Borg, and media normalization tools.
-A small process supervisor terminates the container when a required process exits unexpectedly.
-Docker restart policy recovers the container; database leases recover unfinished work.
+The gateway, RAG service, and worker run as separate processes inside the application container.
+A supervisor stops the container if a required process exits unexpectedly.
+Docker restarts the container. Database leases preserve unfinished work.
+PostgreSQL stores jobs, authorization, source state, lexical indexes, and vectors.
 
-PostgreSQL owns durable source state, jobs, authorization metadata, and the retrieval index.
-pgvector provides vectors; PostgreSQL text search provides lexical retrieval.
-This removes a separate message broker and a separate vector database.
+The backup container has no listener or model credentials. Only the backup role can access the backup repository.
 
-The backup role has no listener and no model credentials.
-It can read application artifacts and write its staging folder and backup repository.
-The application role cannot mount or delete the backup repository.
-
-## 5. Components — C4 level 3
+## 5. Components (C4 level 3)
 
 ### 5.1 Application
 
 ```mermaid
 flowchart LR
-    S[Scheduler] --> C[Source connectors]
-    C --> J[Durable event and job repository]
-    J --> P[Stage executor]
-    P --> X[Extraction adapters]
-    P --> M[Policy-aware model router]
-    P --> A[Artifact repository]
-    P --> R[RAG publisher]
-    G[MCP gateway] --> Z[Principal authorization]
-    Z --> Q[Retrieval engine]
-    Q --> E[Embedding adapter]
-    Q --> D[Database repository]
-    K[Secrets proxy] --> C
-    K --> M
-    K --> E
-    K --> G
+    S[Scheduler] -->|request source pages| C[Connectors]
+    C -->|submit events and cursor| J[Job repository]
+    J -->|lease work| P[Stage executor]
+    P -->|normalize content| X[Extraction adapters]
+    P -->|request validated output| M[Model router]
+    P -->|persist immutable bytes| A[Artifact repository]
+    P -->|submit complete version| R[RAG publisher]
+    G[MCP gateway] -->|identify principal| Z[Authorization]
+    Z -->|restrict partitions| Q[Retrieval engine]
+    Q -->|embed query| E[Embedding adapter]
+    Q -->|select authorized evidence| D[Database repository]
+    K[Secrets proxy] -->|provide selected secrets| C
+    K -->|provide route credentials| M
+    K -->|provide TLS key| G
 ```
 
-| Component | Responsibility |
-| --- | --- |
-| Scheduler | Poll sources fairly, reconcile inventories, renew leases, and schedule repairs |
-| Connectors | Return normalized source events and explicit cursor proposals |
-| Stage executor | Run bounded stages and save immutable outputs before stage completion |
-| Extraction adapters | Normalize mail, Docs, images, and timestamped audio |
-| Model router | Enforce local/cloud policy and validate model capabilities |
-| RAG publisher | Prepare chunks and embeddings; publish a coherent version |
-| Retrieval engine | Enforce ACLs, combine lexical and vector results, and construct citations |
-| Secrets proxy | Give each secret by its logical name, from the vault or from the environment; see section 6.6 |
-| Artifact repository | Store content-addressed blobs and manifests with atomic writes |
-| Local CLI | Manage jobs and maintenance without an administration HTTP listener |
+The scheduler polls sources fairly, reconciles inventories, and renews leases.
+The stage executor saves immutable output before it marks a stage complete.
+The model router enforces the content policy. The publisher activates a complete version.
+The local CLI controls operation and maintenance.
 
 ### 5.2 Backup
 
-The backup coordinator creates a database dump and an immutable artifact manifest.
-It pins referenced artifacts against garbage collection until the archive completes.
-The Borg adapter manages encryption, integrity checks, retention, and archive status.
+The backup coordinator pairs a database snapshot with its immutable artifact manifest.
+The coordinator pins each referenced artifact against garbage collection.
+The Borg adapter encrypts archives, verifies them, applies retention, and reports backup status.
+Section 9 describes backup and restore.
 
 ## 6. Interfaces
 
-### 6.1 MCP endpoint
+### 6.1 Container interfaces
 
-The gateway serves `/mcp` with Streamable HTTP and TLS.
-MCP protocol baseline is MCP_PROTOCOL (`2025-11-25`); negotiate compatible versions through the SDK.
+#### MCP endpoint
+
+The gateway serves MCP_PATH (`/mcp`) over TLS with Streamable HTTP.
+It negotiates the protocol with the SDK using MCP_PROTOCOL (`2025-11-25`).
 POST supports initialization, notifications, `tools/list`, and `tools/call`.
-GET returns the transport-permitted method error when no server event stream is offered.
-The baseline uses stateless JSON responses and does not treat session identifiers as credentials.
-See the [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+GET returns the transport's method error when the gateway offers no event stream.
+Responses use stateless JSON. A session identifier grants no access.
 
-Each request requires a provisioned opaque bearer token.
-The gateway maps its digest to a principal, permissions, expiry, and revocation state.
-TLS protects token transport; constant-time comparison protects token verification.
-The worker does not make tokens. The operator makes each token and gives it as a secret.
-`principal create` reads the token through the secrets proxy and stores only its SHA-256 digest.
-It rejects a token shorter than MCP_TOKEN_MIN_CHARACTERS (43 characters); see [CONFIGURATION.md](CONFIGURATION.md).
-
-This is a provisioned-token deployment profile, not a complete MCP OAuth authorization server.
-Clients must support a configured Authorization header and the local certificate authority.
-OAuth discovery-only clients are outside the initial compatibility target.
-A later OAuth profile must implement the [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
-
-Validate Host and Origin against configured allowlists.
-A missing Origin is accepted for authenticated non-browser clients.
-A supplied unauthorized Origin returns HTTP forbidden.
-Reject tokens in URLs. Disable permissive CORS and HTTP redirects.
-
-| Tool | Input | Result |
+| Operation | Input | Result |
 | --- | --- | --- |
-| `search` | Query text, optional source/account/date filters, limit, opaque cursor | Ranked excerpts, citations, next cursor, retrieval mode, freshness |
-| `read_document` | Document ID, optional version ID, offset, bounded length | Authorized extracted text, summary, evidence locators, warnings |
-| `get_source` | Document ID | Original URI or filename, source account, revision, source availability |
-| `source_status` | Optional authorized source IDs | Last successful scan, lag, degraded stages; no secrets or dependency addresses |
+| `search` | Query, optional source, account and date filters, limit, opaque cursor | Ranked excerpts, citations, next cursor, retrieval mode, freshness |
+| `read_document` | Document ID, optional version, offset, bounded length | Authorized text, summary, evidence locators, warnings |
+| `get_source` | Document ID | Original URI or filename, account, revision, availability |
+| `source_status` | Optional authorized source IDs | Last successful scan, lag, degraded stages |
 
-No tool can import, delete, execute shell commands, or change configuration.
-Input schemas reject unknown properties, oversized strings, malformed dates, and invalid enum values.
-Use UTC timestamps with explicit offsets in messages.
-Treat user filters as further restrictions on server permissions, never replacements.
-A denied document ID returns the same public result as an absent document ID.
+The gateway requires a provisioned opaque bearer token on every request.
+It uses a constant-time comparison and checks the principal, grants, expiry, and revocation.
+Clients send the Authorization header and trust the local certificate authority.
+The gateway provides no OAuth discovery or token issuance.
+It rejects tokens in URLs and disables redirects and permissive CORS.
 
-Errors use a stable code, a safe message, retryability, and an opaque correlation ID.
+The gateway checks Host and Origin allowlists. Authenticated non-browser clients may omit Origin.
+An unauthorized Origin receives HTTP forbidden.
+
+Tool schemas reject unknown fields, oversized strings, invalid dates, and unsupported enum values.
+Timestamps carry explicit UTC offsets. Client filters can only narrow server permissions.
+Tools cannot import, delete, execute commands, or change configuration.
+The public response for a denied ID matches the response for an absent ID.
+Authentication fails at the transport before tool dispatch.
+
+Tool errors contain a stable code, safe message, retry indicator, and opaque correlation ID.
 Codes include `invalid_argument`, `not_found`, `rate_limited`, `dependency_unavailable`, and `stale_cursor`.
-Transport authentication failures use HTTP authentication errors before tool dispatch.
+Section 7 describes retrieval.
 
-### 6.2 Internal RAG service
+#### Internal RAG service
 
-The RAG service binds only container loopback at RAG_BIND (`127.0.0.1:8081`).
-It has no Docker port mapping.
+The service listens on RAG_BIND (`127.0.0.1:8081`) inside the application container.
+The gateway or local CLI supplies the trusted principal context.
+Database queries check authorization again. The worker can publish evidence but cannot create grants.
 
 | Operation | Contract |
 | --- | --- |
-| `PUT /internal/versions/{version_id}` | Idempotent staging with a document manifest and validated chunk records |
-| `POST /internal/versions/{version_id}/publish` | Atomically replace the visible version if its source generation remains current |
-| `POST /internal/documents/{document_id}/hide` | Idempotent tombstone with a reason and source generation |
-| `POST /internal/search` | Principal context, query, bounded filters, and pagination |
-| `GET /internal/documents/{document_id}` | Authorized bounded content read |
-| `GET /internal/health` | Local liveness and readiness without content |
+| `PUT /internal/versions/{version_id}` | Stage a manifest and validated chunks. Repeated staging has the same effect. |
+| `POST /internal/versions/{version_id}/publish` | Replace the visible version atomically if its source generation remains current. |
+| `POST /internal/documents/{document_id}/hide` | Apply an idempotent tombstone with the reason and source generation. |
+| `POST /internal/search` | Accept a trusted principal, query, bounded filters, and pagination. |
+| `GET /internal/documents/{document_id}` | Read a bounded excerpt with authorization. |
+| `GET /internal/health` | Return local liveness and readiness without document content. |
 
-Principal context originates only from the gateway or local CLI.
-The service rechecks authorization in database queries.
-The worker may publish content; it cannot create caller permissions.
-An external RAG adapter must preserve publication, authorization, deletion, and citation semantics.
-An adapter that cannot enforce them is rejected.
+The embedded local RAG service has a replaceable interface.
+An external adapter must preserve publication, authorization, deletion, and citation behavior.
+The worker rejects an incompatible adapter.
 
-### 6.3 Source connectors
+#### Local operator interface
 
-| Source | Interface and behavior |
-| --- | --- |
-| Local audio | Read-only mounted roots; periodic walk plus optional filesystem events |
-| Nextcloud | `PROPFIND` with bounded depth; `GET` with ETag validation through WebDAV |
-| Gmail | `users.getProfile`, `messages.list/get`, and `history.list`; read-only OAuth scope |
-| Google Docs | Drive `files.list/get`, `changes.getStartPageToken/list`; Docs `documents.get` |
+The CLI provides redacted status, diagnostics, retry, pause, reindex, backup, restore, and principal administration.
+It validates configuration offline and returns its fingerprint.
+The operator can request one discovery and processing cycle or continuous service.
+Destructive restore and purge operations require local confirmation.
+A local administrator restricts existing database roles and creates the schema. Migration sets no password.
 
-Nextcloud uses a dedicated account with source read permissions and an app password.
-Never read the AIO database or its managed data directory directly.
-Use `oc:fileid` as identity and ETag as the revision hint.
-Store the WebDAV path and the user-facing Nextcloud file link.
-Renames change locators without creating a new identity.
-A server without stable file IDs must use path identity and explicitly report that limitation.
-See [Nextcloud WebDAV](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/basic.html).
+Principal registration requires a supplied token and explicit grants for registered sources.
+It rejects tokens shorter than MCP_TOKEN_MIN_CHARACTERS (43 characters) and stores only a SHA-256 digest.
+The operator revokes the old principal and registers the replacement when a token changes.
+Only the operator makes tokens and distributes them through the respective secret stores.
 
-Gmail uses message IDs as identities, scoped by the configured account ID.
-Decode MIME bodies; prefer plain text or safely extracted HTML text.
-Keep subjects, sender and recipient fields, dates, thread IDs, and RFC Message-ID.
-Do not fetch remote images or links. Record attachment metadata without importing attachment content.
-Use `https://mail.google.com/mail/u/?authuser=<account>#all/<message-id>` as a best-effort browser locator.
-Also return the account, Gmail ID, and RFC Message-ID because browser routing can change.
-Trash and spam are excluded by the baseline filter.
-History events are filtered locally because history listing does not apply a mail search query.
+Status distinguishes liveness from dependency readiness.
+It reports queue depth, oldest pending job, source lag, dependency errors, token failures, disk space, and backup age.
+The authorized source-status tool exposes only the permitted subset. It omits dependency addresses and secrets.
+Optional source failures do not restart healthy services.
+Structured logs contain source ID, job ID, stage, duration, retry state, and correlation ID.
 
-Google Docs uses Drive file IDs, not titles, as identities.
-The baseline includes readable native Google Docs in configured account scopes, excluding trashed files.
-Shared drives require explicit drive IDs and the corresponding Drive API parameters.
-Traverse every Docs tab with `includeTabsContent=true`, including nested tabs.
-Preserve structural positions and tab IDs in evidence locators.
-Document embedded images and unresolved content as extraction warnings; do not silently claim complete image extraction.
-Use the native Docs URL, with a tab locator when available.
-See [Docs tabs](https://developers.google.com/workspace/docs/api/how-tos/tabs).
+Logs omit bodies, subjects, original filenames, tokens, and full dependency URLs.
+The logger hashes source IDs where correlation permits it. Docker limits and rotates its log files.
 
-### 6.4 Audio adapter
+### 6.2 Component interfaces
 
-Use multipart `POST /v1/audio/transcriptions` with `response_format=verbose_json`.
-The Gustaw profile sends `speakers=diarize` and `preferences=background,quality`.
-These fields are extensions, not generic OpenAI guarantees.
-Read `dialogue`, `speakers_status`, segment timestamps, and warnings.
-Anonymous speaker labels are scoped to one recording; they are not personal identities.
+| Component | Interface | Used by |
+| --- | --- | --- |
+| Source connector | Inventory or change page, cursor proposal, revision-checked fetch | Scheduler, stage executor |
+| Audio adapter | Transcript turns, speaker status, timestamps, warnings | Stage executor |
+| Model adapters | Policy-checked summary, image description, embeddings | Stage executor, retrieval engine |
+| Secrets proxy | Read a logical secret using one configured provider | Each process at startup |
+| Job and artifact repositories | Durable page, fenced lease, immutable stage outputs | Scheduler, stage executor, backup |
+| RAG publisher | Idempotent staging, conditional publication, tombstone | Stage executor |
+| Backup coordinator | Export a database snapshot with artifact pins | Backup scheduler, operator |
 
-Probe upload limits and supported response fields before enabling the profile.
-For long files, normalize and split below AUDIO_PART_BYTES (24000000 bytes).
-Keep AUDIO_OVERLAP (2 s) between neighboring parts and preserve absolute time offsets.
-Without cross-part speaker alignment, prefix speaker labels with the part ID.
-Never merge equal labels across independent responses without evidence.
-Store original audio unchanged; normalized parts are temporary artifacts.
+#### Source connectors
 
-The optional async Gustaw API can lose jobs on service restart.
-Persist the remote job ID, poll its state, and requeue from the original on a confirmed missing job.
-A synchronous retry can also repeat upstream computation; publication remains idempotent.
+Recordings come from read-only roots. Periodic walks may use filesystem events as additional hints.
+Section 7 describes file stability, cursor commits, and incomplete inventories.
 
-An unavailable diarizer produces `blocked_capability` for the complete version.
-The operator may explicitly enable incomplete transcript publication.
-Such results expose `diarization_incomplete`; they do not satisfy the full audio release check.
+Nextcloud uses a dedicated read-only account with an app password.
+The connector uses bounded-depth WebDAV `PROPFIND` and an ETag-checked `GET`.
+It never reads the AIO database or managed data directory.
+The identity is `oc:fileid`. A rename changes the locator, and an ETag indicates a revision.
+The connector stores the WebDAV path and user-facing file link.
 
-### 6.5 Model adapters
+Without stable file IDs, it uses path identity and reports this limitation.
 
-Use Agent Broker for default text summaries with a dedicated local-only OpenCode agent profile.
-Create an isolated session through `/agents/{agent}/sessions`.
-Connect its event stream before posting `/commands`.
-Persist session and command IDs; delete the session after storing a validated final result.
-Do not assume unlimited command deduplication: the broker documents only its last command.
-After ambiguous delivery, inspect session state and results before a retry.
+Gmail uses `users.getProfile`, `messages.list`, `messages.get`, and `history.list`.
+The configured account and message ID identify each message.
+The connector decodes MIME and prefers plain text or safely extracted HTML text.
+It keeps the subject, participants, date, thread ID, RFC Message-ID, and attachment metadata.
+It excludes attachment content, remote images, and linked content.
+The browser link selects the account and opens the message in the all-mail view.
 
-The broker exposes a privileged shared account in its current design.
-It does not provide a per-agent authorization boundary.
-Use a dedicated broker instance or gateway policy for production isolation.
-Never give this credential to the summarization model.
+The connector also returns the account, Gmail ID, and RFC Message-ID.
+The default filter excludes trash and spam. An empty filter is also supported.
+History listing ignores mail search queries, so the connector applies the filter locally.
 
-Direct OpenCode is an optional adapter.
-Use the deployed server's OpenAPI contract; do not equate it with OpenAI chat completions.
-The local broker design and public OpenCode documentation describe different route families.
-Contract verification is required before enabling either route.
-See [OpenCode server](https://opencode.ai/docs/server/).
+Drive uses `files.list`, `files.get`, `changes.getStartPageToken`, and `changes.list`.
+Docs uses `documents.get` with `includeTabsContent=true`.
+The connector imports readable native Docs within the account scope and excludes trashed files.
+Shared drives require explicit drive IDs and the corresponding Drive parameters.
+Drive file IDs identify documents across title changes.
+The connector traverses all tabs, including child tabs, and keeps structural positions and tab IDs.
 
-Use direct local OpenAI-compatible vision requests to LM Studio when broker image input is unsupported.
-Send normalized image bytes, not a URL that the model service must fetch.
-A text-only Qwen model cannot satisfy the vision requirement.
-Probe image understanding with a fixture; a successful HTTP response alone is insufficient.
+It returns the native document link with a tab locator where available.
+It reports embedded images and unresolved content as extraction warnings.
 
-Use Ollama `/api/embed` for the baseline embedding adapter.
-Set truncation off; reject unexpected dimensions or non-finite values.
-Store model digest, dimensions, tokenizer profile, and normalization policy with every embedding profile.
-See [Ollama embeddings](https://docs.ollama.com/api/embed).
+Each Google account uses its own OAuth identity.
+The selected project enables the Gmail, Drive, and Docs APIs.
+Read-only scopes cover Gmail, Drive metadata for discovery, and Docs content for extraction.
+The worker uses user authorization for consumer Gmail.
+The operator obtains the client and offline refresh token outside the worker.
 
-Cloudflare GLM and broker Claude routes are optional cloud routes.
-Their availability, model identity, quotas, and image support are deployment inputs, not assumed facts.
-Cloud routes remain disabled under MODEL_CLOUD_ALLOWED (`false`).
-A local failure never implicitly enables cloud processing.
-Cloud policy applies to queries, source text, images, summaries, and diagnostic payloads.
-All sessions disable tools, shell access, filesystem access, web access, and MCP calls.
-If the route cannot enforce this isolation, the worker rejects that route.
+Native-app consent can use loopback and PKCE. The worker has no consent command or callback listener.
+Access tokens stay in memory. The worker refreshes them before expiry.
+The operator verifies consent configuration and token lifetime for the configured account.
+A replacement refresh token blocks the account until the operator supplies it and restarts the worker.
 
-### 6.6 Secrets interface
+An `invalid_grant` response blocks the account without repeated refresh attempts.
 
-The worker reads each secret through `Secrets.get_secret(name)` of its copy of `secrets_proxy.py`.
-`name` is a logical secret name of the configuration section `credentials.secrets`.
-A secret that is not available raises `SecretError`. Its message holds no secret value.
-`open_secrets` selects the provider one time, at the start of a process:
+#### Audio adapter
 
-- `credentials.vault` names a vault: `VaultSecrets` reads each secret with `credstore.get_credential`.
-  `dependencies.txt` gives the folders of the vault and of maya-agent-kit.
-- `credentials.vault` is empty: `EnvSecrets` reads each variable or its `_FILE`, then removes both variables.
+The adapter submits multipart `POST /v1/audio/transcriptions` with `response_format=verbose_json`.
+The local service profile adds `speakers=diarize` and `preferences=background,quality`.
+Generic OpenAI compatibility does not guarantee these extensions.
+The adapter reads dialogue, speaker status, segment times, and warnings.
+It verifies the upload limit, timestamp fields, and actual speaker turns with a known fixture.
 
-There is no fallback to the other provider.
-Each process opens only the secrets of its command; a missing secret stops the process.
-The worker never writes, creates, generates, rotates, or stores a secret.
-[CONFIGURATION.md](CONFIGURATION.md) defines the secret names, the variables, and the commands that read them.
+The adapter normalizes long recordings into parts below AUDIO_PART_BYTES (24000000 bytes).
+Adjacent parts share AUDIO_OVERLAP (2 s). Each segment retains its absolute time offset.
+Without alignment evidence, the adapter prefixes labels with the part ID.
+Labels identify speakers only inside one recording. They cannot establish personal identity.
+
+Normalized parts are temporary. The original bytes remain unchanged.
+
+The optional asynchronous service can lose a job after restart.
+The adapter saves the remote ID, polls the job, and requeues the original after a confirmed missing job.
+Repeated synchronous work also publishes idempotently.
+An unavailable diarizer blocks complete publication with `blocked_capability`.
+Explicit permission permits incomplete publication with the warning `diarization_incomplete`.
+
+#### Model adapters
+
+The default summary route uses Agent Broker with a dedicated local-only OpenCode agent.
+The broker uses Basic authentication, a session API, and server-sent events.
+The adapter creates an isolated session through `/agents/{agent}/sessions`.
+It connects the event stream before it submits the command to `/commands`.
+It saves session and command IDs and stores the validated final result before deleting the session.
+The broker deduplicates only its last command.
+
+The adapter checks session state and results after ambiguous delivery.
+
+The shared broker account has privileged access. It does not isolate individual agents.
+Production isolation uses a dedicated broker instance or gateway policy.
+The summary model never receives the broker credential.
+The optional direct OpenCode adapter uses the deployed server's OpenAPI session contract.
+The v1 adapter selects a model by provider and model ID.
+
+Neither the broker routes nor an OpenAI chat endpoint define the direct OpenCode interface.
+A route needs a verified contract and a working agent behind it.
+
+When broker sessions cannot accept images, the worker sends normalized bytes to a local OpenAI-compatible vision endpoint.
+It sends no URL for the model to fetch.
+A fixture verifies the model can identify distinct objects and visible text.
+A successful HTTP response alone does not establish image support.
+
+The Ollama adapter calls `/api/embed` with truncation disabled.
+It rejects a dimension mismatch or a non-finite value.
+An embedding profile records model digest, dimensions, tokenizer profile, and normalization policy.
+
+Optional cloud routes use Cloudflare GLM or Claude through the broker.
+MODEL_CLOUD_ALLOWED (`false`) controls disclosure of queries, source text, images, summaries, and diagnostics.
+A cloud route also requires a positive daily request cap.
+The operator verifies the route availability, model identity, quota, and image support before use.
+A failed local route cannot enable a cloud route.
+Quota counters persist on the primary disk.
+
+All agent sessions disable tools, shell, files, web access, and MCP calls.
+The router rejects any route that cannot enforce this restriction.
+
+#### Secrets interface
+
+Every process reads secrets through an unchanged copy of the secrets proxy.
+The proxy selects one provider at process startup. Section 8 defines the configuration and secret inputs.
+A missing, locked, or empty secret stops the affected process. Errors contain no secret value.
+The provider never falls back to another provider.
+
+The worker never creates, writes, generates, rotates, or stores a secret.
 
 ## 7. Key flows
 
-### 7.1 Discovery and processing
+### 7.1 Discovery and publication
 
 ```mermaid
 sequenceDiagram
@@ -307,70 +316,80 @@ sequenceDiagram
     participant W as Worker
     participant D as PostgreSQL
     participant M as Model service
-    participant R as Local RAG
-    W->>S: Read next inventory or change page
-    W->>D: Commit events, jobs, and next cursor together
-    W->>D: Claim leased job with fencing token
+    participant R as RAG publisher
+    W->>S: Read inventory or change page
+    W->>D: Commit events, jobs, and cursor
+    W->>D: Claim job with lease and fence
     W->>S: Fetch stable revision
-    W->>M: Extract or summarize under allowed policy
+    W->>M: Extract or summarize within policy
     M-->>W: Structured output
     W->>W: Validate and persist immutable artifacts
     W->>R: Stage version and embeddings
-    R->>D: Publish if source generation still matches
-    W->>D: Complete job with lease fencing check
+    R->>D: Publish if generation and lease remain current
+    W->>D: Complete the fenced job
 ```
 
-Event durability and extraction progress are separate.
-A source cursor advances after durable event insertion, not after model completion.
-A cursor transaction fails if a page cannot be fully represented as jobs or explicit terminal exclusions.
-Use a unique event key and upserts to make page replay safe.
+Source polling requires no inbound webhook.
+The repository commits identified events, jobs or explicit terminal exclusions, and their cursor together.
+It rejects a cursor change if it cannot account for the entire page.
+Unique event keys and upserts permit replay without duplicate work.
+Extraction can finish after the cursor advances.
 
-For initial Gmail import, capture a history marker before the inventory scan.
-After the scan, drain history from that marker to close the concurrent-change window.
-An expired marker restarts reconciliation; it does not authorize mass deletion.
-Gmail documents full resynchronization after an invalid history ID.
-See [Gmail synchronization](https://developers.google.com/workspace/gmail/api/guides/sync).
+For Gmail, the connector records a history marker before inventory.
+It reads subsequent history from that marker after inventory. An expired marker starts a full inventory.
+For Drive, it records a start token before inventory, then processes changes from that token.
+It commits each continuation with its events. Only the final committed page replaces the start token.
 
-For Drive, capture a start token before inventory and drain changes after inventory.
-Persist each returned continuation token with its events.
-Adopt the final start token only after the final page commits.
-See [Drive changes](https://developers.google.com/workspace/drive/api/guides/manage-changes).
+Recording size and modification time must remain stable for FILE_STABLE_WINDOW (60 s).
+The connector hashes the final read and compares metadata before and after the read.
+It rejects symbolic link traversal and retries changed files.
+Nextcloud retries an ETag mismatch. Docs compares Drive metadata before and after extraction.
+Periodic reconciliation corrects missed edits.
 
-Local files must pass stable size and modification-time checks across FILE_STABLE_WINDOW (60 s).
-Hash during the final read; compare metadata before and after that read.
-Reject symlink traversal and files that change during the read.
-For Nextcloud, retry a mismatched ETag without publishing mixed content.
-For Docs, compare Drive metadata before and after extraction and retry detected changes.
-Metadata cannot prove a source snapshot under all races; periodic reconciliation repairs missed concurrent edits.
+An explicit deletion event or repeated absence from complete scans confirms deletion.
+An incomplete scan, missing root, or incorrect disk identity cannot remove unseen content.
+A confirmed access denial hides the affected document immediately.
+An authorization failure hides the account's collection.
+A network error retains the last authorized snapshot and reports its age.
+SOURCE_ACCESS_TTL (86400 s) limits visibility until a successful access check.
 
-A failed or incomplete scan cannot mark unseen items deleted.
-Deletion needs an explicit source event or absence in completed reconciliation scans.
-Local root disappearance or wrong disk identity pauses the source and creates no deletion events.
-A confirmed access-denied response hides the affected item immediately.
-An account authorization failure hides that account's collection until authorization is restored.
-Network errors retain the last authorized snapshot and expose its age.
-SOURCE_ACCESS_TTL (86400 s) then hides stale collections until a successful access check.
+### 7.2 Jobs, extraction, and retries
 
-### 7.2 Stage states and retries
+The stages are discovery, fetch, extraction, summary, embedding, and publication.
+Stage states include `pending`, `leased`, `retry_wait`, `blocked_capability`, `blocked_auth`, `dead_letter`, and `done`.
+The worker renews the fenced lease independently during a remote call.
+An expired holder cannot publish or complete a job.
+Transient timeouts, quota errors, and server failures use bounded exponential delays with jitter.
+A server's `Retry-After` delay can exceed the local ceiling.
 
-`discovered -> fetched -> extracted -> summarized -> embedded -> published` is the normal stage order.
-Each stage has `pending`, `leased`, `retry_wait`, `blocked_capability`, `blocked_auth`, `dead_letter`, or `done` state.
+The attempt count includes the initial attempt.
+An exhausted retry budget, permanent schema error, or unsupported type leaves visible terminal work.
+The operator can retry a job. Credential failures block the account and preserve its retry budget.
 
-Lease renewal carries a fencing token. Expired holders cannot publish or complete a job.
-Long remote calls renew leases independently from response reads.
-Retry transient timeouts, quota errors, and server errors with jitter and bounded exponential delays.
-Honor `Retry-After`; it can delay beyond the local backoff ceiling.
-Permanent schema errors and unsupported types go to a visible terminal state.
-Credential failures block the account instead of consuming its retry budget.
-
-The maximum attempts include the initial attempt.
-Retry budget exhaustion moves the job to `dead_letter` with an operator retry action.
-Separate source queues and a fair scheduler prevent a large mailbox from starving recordings.
-Backpressure limits discovery when queued jobs reach QUEUE_HIGH_WATER (10000 jobs).
-The repository saves excess events from an accepted page with its continuation cursor.
-It admits those events as queue space becomes available.
-A recovering source can process jobs while retrieval keeps its evidence hidden.
+A fair scheduler services separate source queues.
+QUEUE_HIGH_WATER (10000 jobs) limits discovery. The repository retains excess page events with their continuation cursor.
+It admits them as space becomes available.
+A recovering source can process jobs while its evidence stays hidden.
 A complete fresh scan restores visibility in the transaction that commits its changes.
+
+The worker normalizes supported photos and applies orientation correction before vision processing.
+It disables external entities, network resolution, active HTML, and unsupported decoder formats.
+Byte, pixel, memory, and execution-time limits apply before the worker processes untrusted content.
+A malformed input receives a redacted terminal error. Unrelated jobs continue.
+
+A failed database connection stops publication and cursor commits. Durable jobs resume after reconnection.
+A corrupt artifact quarantines its version until the worker restores or refetches the evidence.
+
+The worker splits text at structural boundaries, then at the selected tokenizer limit.
+It preserves transcript turns and their absolute time ranges where possible.
+CHUNK_TOKENS (512 tokens) and CHUNK_OVERLAP (64 tokens) control size and overlap.
+The smaller of the configured size and verified embedding context limits the chunk.
+The worker counts provider tokens separately from embedding tokens.
+For a long document, it summarizes bounded groups and reduces their summaries.
+
+Each reduction carries evidence IDs. Each request reserves output capacity.
+Validation checks evidence IDs against the input version and rejects detectable unsupported claims.
+Uncertainties remain visible. QAS-006 measures factual support on a sample.
 
 ### 7.3 Retrieval
 
@@ -378,90 +397,79 @@ A complete fresh scan restores visibility in the transaction that commits its ch
 sequenceDiagram
     participant A as Agent
     participant G as MCP gateway
-    participant R as RAG
+    participant R as RAG service
     participant D as PostgreSQL
-    A->>G: search with bearer token
-    G->>G: Authenticate and derive principal
-    G->>R: Query with trusted principal context
-    R->>D: Resolve allowed active source/account partitions
-    R->>R: Embed query using active profile
-    R->>D: Filtered lexical and vector retrieval
-    R->>R: Fuse ranks and attach evidence locators
-    R-->>A: Excerpts, citations, mode, freshness
+    A->>G: Submit query and bearer token
+    G->>R: Send trusted principal and bounded query
+    R->>D: Resolve authorized active partitions
+    R->>R: Embed query with active profile
+    R->>D: Retrieve lexical and vector candidates
+    R->>R: Combine ranks and attach locators
+    R-->>A: Return authorized excerpts, citations, mode, and freshness through gateway
 ```
 
-Use multilingual embeddings and PostgreSQL's `simple` text-search configuration for mixed Polish and English text.
-Begin with exact vector search inside authorized partitions.
-This gives predictable filtering; approximate indexing is a later performance option.
-See [pgvector](https://github.com/pgvector/pgvector).
+PostgreSQL uses its `simple` text-search configuration for mixed Polish and English text.
+The service uses multilingual embeddings and exact vector search inside authorized partitions.
+It combines lexical and vector ranks by reciprocal rank fusion with RRF_K (60).
+It searches extracted evidence and summaries separately. Source evidence takes precedence in citations.
+A synthetic excerpt carries an explicit label.
 
-Combine vector and lexical rankings with reciprocal rank fusion and RRF_K (60).
-Search extracted evidence and summaries separately; prefer source evidence for returned citations.
-An inferred summary must never replace an original excerpt without an explicit synthetic-evidence label.
-When embeddings are unavailable, return lexical results with `retrieval_mode=lexical_degraded`.
-Never compare vectors from different embedding profiles.
-Use deterministic ID tie-breaking and signed cursors bound to the principal, filters, and index generation.
-A changed generation invalidates the cursor; it does not silently skip results.
+Unavailable embeddings produce lexical results with `retrieval_mode=lexical_degraded`.
+The service never compares vectors from different embedding profiles.
+Stable IDs break ties. Signed cursors bind the principal, filters, and index generation.
+A changed generation invalidates the cursor.
 
 ### 7.4 Reindex and removal
 
-Build new processing or embedding profiles beside the active profile.
-Verify corpus coverage and quality before switching the active profile in a transaction.
-Keep the previous profile until the rollback window ends.
-A deletion or ACL change wins over an older processing job through the source generation check.
-Remove visible chunks immediately; garbage-collect unreferenced artifacts after retention and backup pins allow it.
-Backups retain historical content until their retention periods expire.
+The publisher builds a new processing or embedding profile beside the active profile.
+It checks corpus coverage and quality before it switches profiles in a transaction.
+It retains the prior profile through the rollback window.
+A deletion or permission change supersedes older work through the source generation check.
+The publisher removes visible chunks immediately.
+
+Retention and backup pins govern deletion of unreferenced artifacts. Archives retain historical content until their retention expires.
 
 ## 8. Data model
 
 ### 8.1 Relational state
 
-Schema and table names are defined in CONFIGURATION.
-All identifiers below are logical names; identifiers from sources are stored as text without numeric conversion.
+The database keeps native source identifiers as text.
+Source and account IDs determine permission boundaries independently of document content.
+All SQL uses parameters and explicit transactions.
 
-| Entity | Key and significant fields | Invariants |
+| Entity | Key and significant fields | Invariant |
 | --- | --- | --- |
-| `accounts` | Account UUID, connector, subject, status, last access check | Configured account identity must match OAuth subject |
-| `sources` | Source UUID, account UUID, root or query, cursor JSON, scan epoch, status | Cursor belongs to one source configuration revision |
-| `documents` | UUID, source UUID, native ID, locator JSON, source generation, active version, tombstone | Unique source UUID and native ID |
-| `versions` | UUID, document UUID, source revision, content hash, processing profile, artifact manifest, state | Unique document revision and processing profile |
-| `chunks` | Version UUID, ordinal, text, evidence locator, token count, lexical vector | Unique version and ordinal |
-| `embeddings` | Chunk key, embedding profile UUID, vector | One finite vector with the profile's declared dimension |
-| `jobs` | UUID, event key, stage, attempt, lease owner, expiry, fencing token, error code | One logical stage job per version and profile |
-| `events` | Source UUID, event key, revision, action, cursor epoch | Durable deduplication of source events |
-| `principals` | UUID, token digest, expiry, enabled flag | No plaintext bearer tokens |
-| `grants` | Principal UUID, account/source selector, permissions | Default deny; no global implicit grant |
-| `profiles` | UUID, model digest, dimensions, prompt hash, extractor version, active flag | Immutable configuration fingerprint |
-| `backups` | UUID, snapshot time, archive ID, manifest hash, state, pin expiry | Successful archive refers to a complete verified manifest |
-| `audit` | Timestamp, correlation ID, principal/job ID, action, status | No document bodies or secret values |
-
-Partition authorization by account and source, not by guessed identity from document text.
-Use parameterized SQL and explicit transaction boundaries.
-Application roles cannot create extensions, manage database roles, or bypass maintenance coordination.
-Migrations use a separate local administrative operation.
-The operator creates the database roles and their passwords. `migrate` sets no password.
+| `accounts` | Account UUID, connector, subject, status, last access check | Configured identity matches the OAuth subject. |
+| `sources` | Source UUID, account UUID, root or query, cursor JSON, scan epoch, status | The cursor belongs to one source configuration revision. |
+| `documents` | Document UUID, source UUID, native ID, locator, generation, active version, tombstone | Each source and native ID pair is unique. |
+| `versions` | Version UUID, document UUID, source revision, content hash, profile, manifest, state | Each document revision and processing profile pair is unique. |
+| `chunks` | Version UUID, ordinal, text, evidence locator, token count, lexical vector | Each version and ordinal pair is unique. |
+| `embeddings` | Chunk key, embedding profile UUID, vector | The finite vector matches the profile dimension. |
+| `jobs` | Job UUID, event key, stage, attempt, lease owner, expiry, fence, error code | Each version and profile has one logical job per stage. |
+| `events` | Source UUID, event key, revision, action, cursor epoch | A repeated source event has the same effect. |
+| `principals` | Principal UUID, token digest, expiry, enabled flag | The table stores no bearer token. |
+| `grants` | Principal UUID, account or source selector, permissions | Access requires an explicit grant. |
+| `profiles` | Profile UUID, model digest, dimensions, prompt hash, extractor version, active flag | Configuration fingerprints are immutable. |
+| `backups` | Snapshot UUID, time, archive ID, manifest hash, state, pin expiry | A successful archive has a verified complete manifest. |
+| `audit` | Time, correlation ID, principal or job ID, action, status | Records exclude content and secret values. |
 
 ### 8.2 Artifacts and identity
 
-Artifacts are immutable, addressed by a SHA-256 content digest, and stored beneath the configured data root.
-Use temporary files, flush data, atomically rename, then commit the database reference.
-A failed database commit leaves an unreferenced blob for later garbage collection.
-Never commit a database reference before the blob is durable.
-Deduplication does not merge document identities, permissions, or original references.
+An immutable artifact has a SHA-256 digest and a path below the data root.
+The repository writes a temporary file, flushes it, renames it atomically, then commits the reference.
+A failed transaction leaves an unreferenced blob for garbage collection.
+Deduplication preserves separate document identities, permissions, and original references.
 
-Store captured originals or faithful API snapshots for all imported documents.
-This makes the backup independent from later source deletion.
-Store raw audio, downloaded photo bytes, sanitized mail snapshots, and raw Docs API snapshots.
-Mail snapshots retain message content but exclude unrelated authentication headers and external resources.
-
-Local audio identity uses the root ID and normalized relative path.
-A same-root move may preserve identity when content matching is unique and verified.
-Otherwise record a removal and an addition; never merge ambiguous duplicate recordings.
+Captures include original audio, downloaded photos, sanitized mail snapshots, and raw Docs API snapshots.
+Mail snapshots omit unrelated authentication headers and external resources.
+Original captures remain available after source deletion, subject to access and retention rules.
+A recording's root ID and normalized relative path identify it.
+A move within the root can retain identity only with a unique, verified content match.
+Ambiguous moves produce a removal and an addition.
 
 ### 8.3 Message schemas
 
-Use JSON Schema contracts with required fields and rejected unknown properties.
-Typed implementation models must implement these contracts before connector code.
+JSON schemas require the listed fields and reject unknown properties.
 
 | Message | Required fields |
 | --- | --- |
@@ -474,105 +482,328 @@ Typed implementation models must implement these contracts before connector code
 | `TranscriptTurn` | speaker_label, start_seconds, end_seconds, text, part_id, speaker_alignment_status |
 | `PhotoDescription` | observed_objects, visible_text, description, uncertain_inferences, model_profile |
 
-Evidence locators use a discriminated union.
-Audio locators contain time ranges and recording-scoped speaker labels.
+The locator type identifies the source.
+Audio locators contain time ranges and recording-scoped labels.
 Docs locators contain tab IDs, structural indices, and heading paths.
 Mail locators contain body part IDs and normalized character ranges.
-Photo locators identify the image and optionally a verified region.
-All normalized character ranges refer to an immutable version of extracted text.
+Photo locators identify an image and optionally a verified region.
+Character offsets refer to one immutable extracted version.
 
-### 8.4 Summaries and chunking
+### 8.4 Configuration and secrets
 
-Chunk by structural boundaries, then split by the selected tokenizer limit.
-Preserve transcript turns where possible and retain absolute time locators.
-Use CHUNK_TOKENS (512 tokens) and CHUNK_OVERLAP (64 tokens).
-The effective limit is the smaller of the chunk setting and the embedding model's verified context limit.
-Count provider tokens separately from embedding tokens.
+The application reads the read-only JSON configuration at `/run/config/config.json`.
+Private deployment configuration belongs in the project's ignored `.local_assets/deployment/` directory.
+The non-secret example describes endpoints, account templates, model labels, paths, tables, and secret references.
+It includes dummy deployment inputs. Public Google APIs use their published endpoints.
+The validator rejects unknown fields, duplicate identities, unsafe paths, and example-only configuration before it reads secrets.
 
-For long documents, summarize bounded groups, then reduce their summaries.
-Carry evidence IDs through every reduction step.
-Reserve output capacity before constructing each model request.
-Validate returned evidence IDs against the input version.
-Reject unsupported claims where evidence validation detects them; retain uncertainty markers for human review.
-Automated validation cannot prove factual correctness; QAS-006 measures sampled support.
+Enabled dependencies need explicit source IDs, account IDs, provider selections, and resolved values.
+Unused optional dependencies can retain dummy fields.
+
+A capability record contains the endpoint, dependency version, model, context limit, expiry, capabilities, and configuration fingerprint.
+Readiness checks cover DNS, certificates, disk identity, access rights, schema, and vector dimensions.
+A missing capability blocks only the affected source or route and appears in local status.
+Missing TLS or authentication prevents the MCP listener from starting.
+
+The configuration uses `credentials.vault` and a logical name map in `credentials.secrets`.
+Each mapping has `entry`, `key`, and `env`. These select the vault entry, field, and environment variable.
+Each entry field has its own logical name. Source and model configuration refer to those names.
+The configuration holds no secret values.
+
+| Consumer | Secret references |
+| --- | --- |
+| Application database | Role password selected by `database.password_secret` |
+| Backup database | Role password selected by `database.backup_password_secret` |
+| Database administration | Administrative password selected by logical name |
+| MCP | TLS key selected by `mcp.tls_private_key_secret` and a supplied token for each principal registration |
+| RAG | Cursor signing key selected by `rag.cursor_key_secret` |
+| Nextcloud | Read-only account name and app password |
+| Google account | OAuth client ID, client secret, and supplied refresh token |
+| Broker and direct OpenCode | Separate account name and password for each enabled route |
+| Local models and audio | Model API key and optional embedding and audio API keys |
+| Borg | Passphrase selected by `backup.passphrase_secret` |
+
+The secrets proxy exposes `Secrets.get_secret(name)`. An unavailable secret raises a redacted `SecretError`.
+The provider selection follows the [SRS default](SRS.md#default-values).
+With a configured vault, the provider uses `credstore.get_credential`.
+The unchanged dependency lookup uses `dependencies.txt` to locate the vault and vault tool by name.
+The tool needs cryptography, keyring, and controlled write access to its access log.
+
+Runtime processes never enroll a clone or change administrative keys.
+
+With an empty vault setting, the environment provider reads the configured variable or its corresponding `_FILE` path.
+A file can carry a multiline value. The provider removes both variables after reading.
+The application reads only its database, TLS, cursor, and enabled dependency secrets.
+The backup role reads only its database password and Borg passphrase.
+Each other process reads only the inputs for its operation at startup.
+
+The operator supplies all credentials outside the worker, including refresh tokens, bearer tokens, and database role passwords.
+A token uses URL-safe text from at least MCP_TOKEN_MIN_BYTES (32 bytes) of random data.
+Each token has its own logical name.
+The operator restarts the affected containers after a secret changes.
 
 ## 9. Deployment
 
-[OPERATIONS.md](OPERATIONS.md) defines deployment and recovery instructions.
-[Compose blueprint](../deployment/compose.example.yaml) shows the intended service boundary.
-[CONFIGURATION.md](CONFIGURATION.md) defines dependency endpoints and placeholders.
+### Target environment and images
 
-The blueprint is not runnable until the image entrypoints and release lock exist.
-Application source belongs in `src/` during implementation.
-No runtime or dependency environment is created by task 1.
+The deployment requires Ubuntu Server and Docker Compose on Intel NUC 15 hardware.
+Compose builds the common application image from a Git context at an immutable project commit.
+Git contexts supply build inputs without maintaining a clone on the target host.
+BuildKit secrets or SSH forwarding provide private repository access.
+Build arguments, repository URLs, image layers, Compose interpolation, and command arguments carry no secrets.
 
-The image holds the code in `/app` and `dependencies.txt` beside it. It holds no part of maya-agent-kit.
-Without a vault, the `env_file` of each role gives its secret variables.
-A host with a vault mounts the vault at `/app/vault-rag_worker` (read-write) with `compose.override.yaml`.
-The same file mounts `tools/auth` of maya-agent-kit at `/app/maya/tools/auth` (read-only).
-`dependencies.txt` finds both folders in the image (layout: a clone inside the project).
+Compose pulls the PostgreSQL image with pgvector. External source and model services remain separate.
+The application, backup, maintenance, and recovery roles use the same application image.
+The maintenance role runs once and has no published port.
 
-| Selected dependency | Responsibility |
-| --- | --- |
-| Python | Typed application runtime |
-| FastAPI and Uvicorn | Internal HTTP contracts and TLS-capable service hosting |
-| Official MCP Python SDK | MCP lifecycle, tool schemas, and Streamable HTTP transport |
-| Pydantic | Configuration and message validation with strict field handling |
-| SQLAlchemy, asyncpg, and Alembic | Typed persistence, PostgreSQL connections, and schema migrations |
-| HTTPX and google-auth | Bounded HTTP calls and Google access-token refresh |
-| Python email parser and lxml | MIME handling and safe HTML text extraction |
-| Pillow and pillow-heif | Photo decode, orientation correction, and supported image normalization |
-| FFmpeg | Audio normalization and bounded upload parts |
-| PostgreSQL client and Borg | Consistent database dumps and encrypted archives |
+| Dependency | Container | Use |
+| --- | --- | --- |
+| Python, Pydantic | Application roles | Typed runtime, configuration, and message validation |
+| FastAPI, Uvicorn | Application | Internal HTTP and TLS service |
+| Official MCP Python SDK | Application | Protocol negotiation, tool schemas, Streamable HTTP |
+| SQLAlchemy, asyncpg, Alembic | Application and maintenance | Persistence, PostgreSQL access, migrations |
+| HTTPX, google-auth | Application | Bounded HTTP calls and access-token refresh |
+| Python email parser, lxml | Application | MIME and safe HTML text extraction |
+| Pillow, pillow-heif | Application | Photo decode, orientation correction, normalization |
+| FFmpeg | Application | Audio normalization and bounded parts |
+| PostgreSQL client, Borg | Backup and recovery | Consistent dump, encrypted archive, verification, restore |
 
-This table selects dependencies, not tested package versions.
-Pin compatible releases in the implementation lock before the first image build.
-Disable external entities, network resolution, active HTML, and decoder formats outside the source allowlist.
-Apply pixel, byte, execution-time, and process-memory limits before processing untrusted content.
+The release lock records source and dependency commits, image digests, and package versions.
+It records SDK compatibility, Borg release series, and PostgreSQL client and server compatibility.
+The image includes application code and its dependency map at `/app`.
+It contains no part of the vault tool or its repository.
+A vault deployment mounts the vault read-write and the external tool read-only through a Compose override.
+The dependency map locates both under the project layout.
 
-Verification phases use `tests/static/`, `tests/unit/`, `tests/functional/`, and `tests/qas/`.
-Test artifacts belong only in the project's `.local_assets/` folder.
-Run every phase even if an earlier phase fails; preserve each phase result.
-Manual deployment checks are listed in OPERATIONS and VERIFICATION.
+Without a vault, each role receives a separate private environment file with mode 600.
+
+The operator supplies the database bootstrap password through a file on the target host's tmpfs.
+The operator creates the application and backup database roles and passwords.
+The initialized database starts without the bootstrap mount. Database connections never use trust authentication.
+Application roles cannot create extensions, manage roles, or bypass maintenance coordination.
+A separate local administrator performs migrations.
+
+The TLS private key stays in process memory or private runtime tmpfs.
+Public certificates and trust anchors use read-only configuration.
+Borg receives its passphrase through a protected file descriptor. Borg arguments and environment contain no passphrase.
+
+### Storage and network
+
+The primary and backup roots use separate physical disks with filesystem UUIDs.
+Linux filesystems provide permissions and atomic rename.
+The application, database, and backup directories have separate owners. Recordings mount read-only.
+The primary disk stores the database, artifacts, backup staging, and request counters.
+A measured capacity shortfall permits relocation of database storage with a fresh backup and restore check.
+
+The backup role can read artifacts and write its staging directory and Borg repository.
+The application has no backup repository mount.
+
+Systemd orders Compose startup after both required mounts with `RequiresMountsFor`.
+A preflight verifies mount identity before PostgreSQL starts.
+Long bind mounts disable automatic directory creation.
+The application and backup roles verify configured marker contents, device identity, and free space before writes.
+A missing or incorrect primary disk stops writes and prevents readiness or inferred removals.
+Low space stops new fetches and preserves durable work.
+
+Loss of the backup disk during operation marks recovery stale and prevents pruning. Imports continue.
+
+Only the application publishes MCP_PORT (8443 TCP) on the selected LAN address.
+It terminates TLS inside the container.
+The firewall and Docker forwarding rules restrict IPv4 and IPv6 clients to the permitted LAN.
+The internal RAG listener uses container loopback. PostgreSQL uses only a private Docker network.
+The backup service has only the private database network and no listener.
+
+Health and metrics have no LAN port.
+The application has outbound access to Google and permitted model services.
+Containers require no host network, privileged mode, or Docker socket.
+
+A container cannot use its own loopback or a host gateway to reach a host-loopback-only audio service.
+The default bridge URLs map the container gateway alias to the target host.
+A containerized dependency can join a private network.
+A native dependency can use a dedicated bridge address restricted to the application subnet.
+The application does not reconfigure existing listeners.
+The deployment permits HTTP model traffic only on a trusted isolated network.
+
+An untrusted LAN segment requires a verified TLS frontend or encrypted tunnel.
+Google, broker, and Nextcloud connections verify certificates with the configured trust anchors.
+
+### Backup and restore
+
+The backup role owns a dedicated encrypted Borg repository on the backup disk.
+The repository uses BORG_ENCRYPTION (`repokey-blake2`) with a pinned stable Borg release.
+It shares neither the Nextcloud backup repository nor its key.
+The backup contains imported captures, derived evidence, relational state, queues, profiles, and redacted audit records.
+It includes the schema version, role definitions without passwords, certificates, non-secret configuration, release lock, and manifests.
+Source servers retain responsibility for their other content.
+Temporary files, incomplete downloads, model binaries, and build caches are outside the archive.
+
+A maintenance lock coordinates writers that change visible state or credential metadata.
+The coordinator drains active publications and captures the referenced artifacts from a repeatable-read database snapshot.
+Garbage collection cannot delete pinned artifacts.
+The matching PostgreSQL dump client uses the exported snapshot while the exporting transaction remains open.
+The coordinator records the durable dump, artifact pins, manifest, and hashes before releasing publication coordination.
+It never copies live database files as ordinary files.
+
+The backup takes an online SQLite snapshot of quota counters.
+It copies broker session and result records under their command locks outside the database maintenance lock.
+Recovery does not depend on a live broker session.
+
+Borg archives the staged data and pinned artifacts.
+The coordinator verifies the archive, records the completion time, then releases the pins.
+A failed archive retains its pins and the last verified archive.
+Cleanup of expired pins requires a verified orphan check.
+The operator can inspect staging and pins after a coordinator failure.
+
+BACKUP_INTERVAL (86400 s) controls the schedule, with catch-up after a missed interval.
+Retention applies only to ARCHIVE_PREFIX (`gustaw_rag_worker-`).
+KEEP_DAILY (7 archives), KEEP_WEEKLY (4 archives), and KEEP_MONTHLY (6 archives) select retention buckets.
+Borg prunes only after archive verification. Compaction follows a successful prune.
+
+BACKUP_CHECK_INTERVAL (7 days) controls integrity checks. RESTORE_DRILL_INTERVAL (30 days) controls isolated restores.
+Two local drives cover primary disk failure. They do not cover loss of the target host.
+
+The operator recovers credentials separately from the vault or an independently protected secret store.
+The backup role has no application plaintext secrets.
+Encrypted vault data, administrative recovery access, the Borg recovery key, and passphrase require independent recovery coverage.
+Recovery material stays outside the primary disk and ordinary application access.
+The recovery manifest identifies covered credential revisions without values.
+A changed revision makes coverage stale until the operator updates the recovery set.
+Recovery readiness requires both a verified data archive and current credential recovery coverage.
+
+The recovery role needs only a verified surviving archive, independent credentials, an empty target, and a compatible isolated database.
+It uses a private recovery network, separate configuration, and a dedicated administrative database identity.
+The runtime roles do not own restored objects.
+Integrity checks cover the archive, extracted file hashes, and active database references.
+Restore invalidates outstanding leases, resets unfinished jobs, revokes restored principals, and leaves imports paused.
+
+Source reconciliation precedes restored access. An expired Gmail marker requires full inventory.
+A changed embedding profile requires a rebuild before vector retrieval.
+Unreachable sources stay hidden except during an explicitly isolated archival review.
+The operator supplies new tokens and reconciles permissions before activating production paths.
+
+A migration requires a verified backup and a compatibility check on an isolated restored copy.
+Migrations use transactions where supported.
+An incompatible migration requires the previous image and a compatible snapshot for rollback.
+The system does not downgrade schemas or PostgreSQL major versions automatically.
+Changed extractors, prompts, or models change the processing-profile hash.
+
+### Verification environment
+
+Static, unit, functional, and quality checks use `tests/static/`, `tests/unit/`, `tests/functional/`, and `tests/qas/`, respectively.
+Each phase runs even if a previous phase fails. Test output belongs in the project's `.local_assets/` directory.
+The [STP](STP.md) defines manual procedures.
 
 ## 10. Architecture decisions
 
-[ADL.md](ADL.md) records the applied choices under the user's automatic-choice authorization.
-No separate ADR was requested.
-
-| Choice | Reason | Alternative and tradeoff |
-| --- | --- | --- |
-| Integrated RAG with PostgreSQL | Atomic visibility, jobs, ACLs, and vectors share one database | Separate vector stores add synchronization and backup work |
-| Database-backed jobs | Durable retries without another server | Redis or a queue service can scale further |
-| Polling with reconciliation | No inbound Google webhook or public listener | Push notifications reduce polling but add infrastructure |
-| Broker summaries, direct vision | Reuse existing routes without inventing broker image support | A future broker image contract can unify routing |
-| Local-only model policy | Keep personal data on controlled machines by default | Cloud processing can improve quality but changes disclosure |
-| Provisioned MCP tokens | Small LAN deployment without a new identity service | Full OAuth improves discovery and client compatibility |
-| Borg from consistent snapshots | Encrypted recovery with deduplication | Live database-directory copies can be inconsistent |
-| One image with separate backup role | Shared build with smaller backup mount authority | A single container would expose backups to the worker |
+[Architecture decision log](ADL.md)
 
 ## 11. Open issues
 
-These are deployment facts, not unresolved architectural choices.
-
-- **MISSING:** actual target host memory, CPU allocation, primary disk size, and backup disk size ([#1](https://github.com/npstash/gustaw_rag_worker/issues/1)).
-- **MISSING:** real source roots, account lists, Nextcloud folders, and Google project identifiers ([#2](https://github.com/npstash/gustaw_rag_worker/issues/2)).
-- **MISSING:** verified diarization backend and long-recording capability ([#3](https://github.com/npstash/gustaw_rag_worker/issues/3)).
-- **MISSING:** exact vision and embedding model IDs, digests, dimensions, and context limits ([#4](https://github.com/npstash/gustaw_rag_worker/issues/4)).
-- **MISSING:** broker and OpenCode deployed API versions and enforced tool isolation ([#5](https://github.com/npstash/gustaw_rag_worker/issues/5)).
-- **MISSING:** dedicated broker authorization boundary or an accepted operational trust boundary ([#6](https://github.com/npstash/gustaw_rag_worker/issues/6)).
-- **MISSING:** release repository, immutable source commits, image digests, and certificate identity ([#7](https://github.com/npstash/gustaw_rag_worker/issues/7)).
-- **MISSING:** operator-provisioned credential mappings, disk UUIDs, and offline recovery material ([#8](https://github.com/npstash/gustaw_rag_worker/issues/8)).
-- **OPEN:** the container layout of the host rule for containers: each role runs as the user of `prepare.sh`, `HOME` is a tmpfs,
-  and each XDG folder of the host user is mounted at the same path below `HOME`. The image holds no part of maya-agent-kit.
-  A host with a vault mounts it with `compose.override.yaml`. Do this change after the work of ADR-20261115-service_split ([#9](https://github.com/npstash/gustaw_rag_worker/issues/9)).
-- **OPEN:** the Compose files of section 9 give no file mount for a `<env>_FILE` secret, e.g. the TLS private key.
-  A host adds this mount, or the vault mounts, with `compose.override.yaml`. The container layout change replaces this ([#10](https://github.com/npstash/gustaw_rag_worker/issues/10)).
-
-All have explicit release gates in [PLAN.md](PLAN.md).
-They do not prevent completion of task 1.
+- **MISSING:** Installed hardware, memory, CPU allocation, disk sizes, and storage throughput on the target host. [#1](https://github.com/npstash/gustaw_rag_worker/issues/1)
+- **MISSING:** Source roots, account list, photo folders, Google project identifiers, and consent configuration. [#2](https://github.com/npstash/gustaw_rag_worker/issues/2)
+- **MISSING:** A verified diarization backend and its long-recording capabilities. [#3](https://github.com/npstash/gustaw_rag_worker/issues/3)
+- **MISSING:** Model IDs, digests, context limits, embedding dimensions, and verified vision capabilities. [#4](https://github.com/npstash/gustaw_rag_worker/issues/4)
+- **MISSING:** Deployed broker and OpenCode API versions and verified session tool isolation. [#5](https://github.com/npstash/gustaw_rag_worker/issues/5)
+- **MISSING:** Dedicated broker authorization or an accepted operational trust boundary. [#6](https://github.com/npstash/gustaw_rag_worker/issues/6)
+- **MISSING:** Build repository, immutable commits, image digests, and certificate identity. [#7](https://github.com/npstash/gustaw_rag_worker/issues/7)
+- **MISSING:** Credential mappings, disk UUIDs, and independent recovery material. [#8](https://github.com/npstash/gustaw_rag_worker/issues/8)
+- **MISSING:** Container layout for the provisioning user, a tmpfs home, and XDG mounts at matching paths. [#9](https://github.com/npstash/gustaw_rag_worker/issues/9)
+- **MISSING:** Role-specific file mounts for secrets supplied by file, including the TLS key. [#10](https://github.com/npstash/gustaw_rag_worker/issues/10)
 
 ## 12. Default values
 
-Defaults are defined once in [CONFIGURATION.md](CONFIGURATION.md).
-Quality targets are defined once in [QAS.md](QAS.md).
+The [SRS](SRS.md#default-values) defines the vault selection default.
+The [QAS](QAS.md#default-values) defines evaluation values and container memory limits.
+The endpoint rows below describe the address roles without deployment host names.
+
+| Name | Default | Unit | Configuration key | Meaning |
+| --- | --- | --- | --- | --- |
+| CONFIG_SCHEMA | 1 | version | schema_version | Initial configuration contract |
+| SYSTEM_NAME | gustaw_rag_worker | name | system_name | Project identity |
+| LAN_BIND_IP | 192.0.2.15 | IPv4 address | deployment.lan_ip | Documentation-only host address |
+| LAN_ALLOWED_CIDR | 192.0.2.0/24 | CIDR | deployment.lan_cidr | Documentation-only client network |
+| MCP_PORT | 8443 | TCP port | mcp.port | Sole published application port |
+| MCP_PROTOCOL | 2025-11-25 | protocol version | mcp.protocol | Deliberate compatibility baseline |
+| MCP_CONTAINER_HOST | 0.0.0.0 | address | mcp.listen_host | Container listener, constrained by host publish address |
+| MCP_PATH | /mcp | path | mcp.path | MCP transport endpoint |
+| MCP_PUBLIC_URL | HTTPS on the target host, port 8443, path /mcp | URL | mcp.public_url | Public MCP endpoint in the example |
+| RAG_BIND | 127.0.0.1:8081 | socket | rag.internal_bind | Container-only RAG listener |
+| PRIMARY_ROOT | /srv/rag-data | host path | storage.host_primary_root | Primary mounted filesystem |
+| RECORDINGS_ROOT | /srv/phone-recordings | host path | storage.host_recordings_root | Read-only source mount |
+| BACKUP_ROOT | /srv/rag-backup | host path | storage.host_backup_root | Separate mounted backup filesystem |
+| DATA_ROOT | /data | container path | storage.data_root | Persistent artifacts |
+| MIN_FREE_BYTES | 10737418240 | bytes | storage.minimum_free_bytes | Stop new fetches below this reserve |
+| DB_HOST | Compose service `db` | Docker DNS name | database.host | Private database endpoint |
+| DB_PORT | 5432 | TCP port | database.port | Private database socket |
+| DB_NAME | gustaw_rag_worker | identifier | database.name | Database |
+| DB_SCHEMA | rag | identifier | database.schema | Application schema |
+| DB_APP_USER | rag_app | identifier | database.app_user | Restricted application role |
+| DB_BACKUP_USER | rag_backup | identifier | database.backup_user | Snapshot and coordination role |
+| MCP_TOKEN_MIN_BYTES | 32 | bytes | — | Minimum random input for an operator-supplied token |
+| MCP_TOKEN_MIN_CHARACTERS | 43 | characters | Internal | Minimum length of a given MCP bearer token |
+| TOKEN_TTL | 90 | days | mcp.token_ttl_days | Maximum baseline token lifetime |
+| MCP_REQUEST_BYTES | 1048576 | bytes | mcp.request_bytes | Maximum request size |
+| MCP_REQUEST_TIMEOUT | 60 | s | mcp.request_timeout_seconds | Authenticated request deadline |
+| MCP_CONCURRENT_REQUESTS | 2 | requests | mcp.concurrent_requests_per_principal | Concurrent requests per principal |
+| BACKUP_COMMAND_TIMEOUT | 3600 | s | Internal | Backup subprocess deadline |
+| BACKUP_OUTPUT_MAX | 1048576 | bytes | Internal | Backup command output limit |
+| BACKUP_COPY_BLOCK | 1048576 | bytes | Internal | Artifact copy block |
+| MCP_REQUEST_RATE | 60 | requests/minute/principal | mcp.requests_per_minute_per_principal | Rate ceiling |
+| READ_MAX_CHARS | 16000 | characters | mcp.read_max_characters | Bounded document read |
+| CHUNK_TOKENS | 512 | tokens | rag.chunk_tokens | Target chunk size |
+| CHUNK_OVERLAP | 64 | tokens | rag.chunk_overlap | Adjacent chunk overlap |
+| SEARCH_LIMIT | 10 | results | rag.search_default_limit | Default page size |
+| SEARCH_MAX_LIMIT | 50 | results | rag.search_max_limit | Maximum page size |
+| CANDIDATE_LIMIT | 100 | candidates/channel | rag.candidate_limit | Fusion input bound |
+| RRF_K | 60 | rank constant | rag.rrf_k | Reciprocal rank fusion offset |
+| POLL_INTERVAL | 300 | s | worker.poll_seconds | Source poll interval |
+| RECONCILE_INTERVAL | 86400 | s | worker.reconcile_seconds | Complete inventory interval |
+| FILE_STABLE_WINDOW | 60 | s | worker.file_stable_seconds | Recording stability window |
+| MISSING_SCANS | 2 | scans | worker.missing_complete_scans | Complete absent scans before inferred removal |
+| SOURCE_ACCESS_TTL | 86400 | s | worker.source_access_ttl_seconds | Maximum unverified collection access age |
+| WORKER_CONCURRENCY | 2 | jobs | worker.concurrency | Global extraction workers |
+| MODEL_CONCURRENCY | 1 | requests | worker.model_concurrency | Shared model work ceiling |
+| JOB_ATTEMPTS | 6 | attempts | worker.attempts | Includes first attempt |
+| BACKOFF_INITIAL | 5 | s | worker.backoff_initial_seconds | Retry delay base |
+| BACKOFF_MAX | 900 | s | worker.backoff_max_seconds | Local retry delay ceiling |
+| JOB_LEASE | 120 | s | worker.lease_seconds | Claim lifetime without renewal |
+| LEASE_RENEW | 30 | s | worker.lease_renew_seconds | Claim renewal interval |
+| HTTP_TIMEOUT | 60 | s | worker.http_timeout_seconds | Ordinary dependency request timeout |
+| MODEL_TIMEOUT | 600 | s | worker.model_timeout_seconds | Generation deadline |
+| AUDIO_TIMEOUT | 14400 | s | worker.audio_timeout_seconds | Long recording request deadline |
+| QUEUE_HIGH_WATER | 10000 | jobs | worker.queue_high_water | Discovery backpressure threshold |
+| SOURCE_MAX_BYTES | 33554432 | bytes | worker.source_max_bytes | Maximum source object |
+| SOURCE_MEMORY_CEILING | 67108864 | bytes | validation ceiling | Maximum buffered source size |
+| IMAGE_MAX_PIXELS | 40000000 | pixels | worker.image_max_pixels | Decoder memory defense |
+| AUDIT_RETENTION | 30 | days | worker.audit_retention_days | Redacted audit lifetime |
+| OBSOLETE_RETENTION | 7 | days | worker.obsolete_version_retention_days | Old version rollback and garbage-collection delay |
+| MODEL_CLOUD_ALLOWED | false | boolean | models.cloud_allowed | No cloud model disclosure by default |
+| SUMMARY_OUTPUT_TOKENS | 512 | tokens | models.summary_output_tokens | Summary output bound |
+| BROKER_URL | HTTPS through the Docker host gateway, port 38443 | URL | models.broker.base_url | Local broker through the host bridge |
+| BROKER_AGENT | rag-local-example | name | models.broker.agent | Dedicated tool-disabled profile |
+| OPENCODE_URL | HTTP through the Docker host gateway, port 4096 | URL | models.opencode.base_url | Optional direct adapter |
+| LM_STUDIO_URL | http://192.0.2.18:1234/v1 | URL | models.lm_studio.base_url | Dummy local-network model server |
+| OLLAMA_URL | HTTP through the Docker host gateway, port 11434 | URL | models.ollama.base_url | Local embeddings and optional text model |
+| EMBEDDING_MODEL | embeddinggemma | model ID | models.ollama.embedding_model | Candidate; validate availability and quality |
+| EMBEDDING_DIMENSIONS | 768 | dimensions | models.ollama.embedding_dimensions | Candidate profile; reject runtime mismatch |
+| AUDIO_URL | HTTP through the Docker host gateway, port 38445 | URL | audio.base_url | Local transcription endpoint |
+| AUDIO_PART_BYTES | 24000000 | bytes | audio.part_max_bytes | Conservative encoded upload bound |
+| AUDIO_OVERLAP | 2 | s | audio.overlap_seconds | Cross-part timestamp overlap |
+| ALLOW_INCOMPLETE_DIARIZATION | false | boolean | audio.allow_incomplete_diarization | Keep complete-audio requirement strict |
+| NEXTCLOUD_URL | HTTPS URL of the AIO frontend | URL | sources.nextcloud.base_url | Example AIO frontend |
+| BACKUP_INTERVAL | 86400 | s | backup.interval_seconds | Scheduled snapshot interval |
+| BORG_REPOSITORY | /backup/borg/gustaw_rag_worker | path | backup.repository | Dedicated archive repository |
+| BORG_ENCRYPTION | repokey-blake2 | Borg mode | backup.encryption | Borg stable-series encrypted repository |
+| KEEP_DAILY | 7 | archives | backup.keep_daily | Daily retention buckets |
+| KEEP_WEEKLY | 4 | archives | backup.keep_weekly | Weekly retention buckets |
+| KEEP_MONTHLY | 6 | archives | backup.keep_monthly | Monthly retention buckets |
+| BACKUP_CHECK_INTERVAL | 7 | days | backup.check_interval_days | Archive and repository check interval |
+| RESTORE_DRILL_INTERVAL | 30 | days | backup.restore_drill_days | Isolated restore drill interval |
+| ARCHIVE_PREFIX | gustaw_rag_worker- | prefix | backup.archive_prefix | Dedicated retention selection |
+| APPLICATION_UID | 10001 | UID/GID | compose.services.app.user | Non-root application identity |
+| APP_HEALTH_INTERVAL | 30 | s | compose.services.app.healthcheck.interval | Application health interval |
+| HEALTH_TIMEOUT | 5 | s | compose.services.*.healthcheck.timeout | Health command timeout |
+| APP_HEALTH_RETRIES | 3 | attempts | compose.services.app.healthcheck.retries | Application health failure threshold |
+| DB_HEALTH_INTERVAL | 10 | s | compose.services.db.healthcheck.interval | Database health interval |
+| DB_HEALTH_RETRIES | 6 | attempts | compose.services.db.healthcheck.retries | Database health failure threshold |
+| CLOUD_REQUEST_CAP | 0 | requests/day | models.cloudflare.daily_request_cap | Cloud route disabled until configured |

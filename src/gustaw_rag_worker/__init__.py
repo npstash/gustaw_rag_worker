@@ -1,1 +1,0 @@
-"""Gustaw RAG worker package."""
