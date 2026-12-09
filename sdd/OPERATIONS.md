@@ -295,7 +295,7 @@ Use the project's [Compose file](../deployment/compose.yaml) for deployment.
 For remote builds, supply this context with a published commit in this workspace repository:
 
 ```text
-GUSTAW_RAG_WORKER_GIT_CONTEXT=https://github.com/npstash/personal_workspace.git#<commit>:projects/gustaw/gustaw_rag_worker
+GUSTAW_RAG_WORKER_GIT_CONTEXT=https://github.com/npstash/gustaw_rag_worker.git#<commit>
 ```
 
 Choose a PostgreSQL image with pgvector and the PostgreSQL major version supported by the image's dump client.

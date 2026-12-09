@@ -555,19 +555,19 @@ No separate ADR was requested.
 
 These are deployment facts, not unresolved architectural choices.
 
-- **MISSING:** actual target host memory, CPU allocation, primary disk size, and backup disk size ([#19](https://github.com/npstash/personal_workspace/issues/19)).
-- **MISSING:** real source roots, account lists, Nextcloud folders, and Google project identifiers ([#20](https://github.com/npstash/personal_workspace/issues/20)).
-- **MISSING:** verified diarization backend and long-recording capability ([#21](https://github.com/npstash/personal_workspace/issues/21)).
-- **MISSING:** exact vision and embedding model IDs, digests, dimensions, and context limits ([#22](https://github.com/npstash/personal_workspace/issues/22)).
-- **MISSING:** broker and OpenCode deployed API versions and enforced tool isolation ([#23](https://github.com/npstash/personal_workspace/issues/23)).
-- **MISSING:** dedicated broker authorization boundary or an accepted operational trust boundary ([#24](https://github.com/npstash/personal_workspace/issues/24)).
-- **MISSING:** release repository, immutable source commits, image digests, and certificate identity ([#25](https://github.com/npstash/personal_workspace/issues/25)).
-- **MISSING:** operator-provisioned credential mappings, disk UUIDs, and offline recovery material ([#26](https://github.com/npstash/personal_workspace/issues/26)).
+- **MISSING:** actual target host memory, CPU allocation, primary disk size, and backup disk size ([#1](https://github.com/npstash/gustaw_rag_worker/issues/1)).
+- **MISSING:** real source roots, account lists, Nextcloud folders, and Google project identifiers ([#2](https://github.com/npstash/gustaw_rag_worker/issues/2)).
+- **MISSING:** verified diarization backend and long-recording capability ([#3](https://github.com/npstash/gustaw_rag_worker/issues/3)).
+- **MISSING:** exact vision and embedding model IDs, digests, dimensions, and context limits ([#4](https://github.com/npstash/gustaw_rag_worker/issues/4)).
+- **MISSING:** broker and OpenCode deployed API versions and enforced tool isolation ([#5](https://github.com/npstash/gustaw_rag_worker/issues/5)).
+- **MISSING:** dedicated broker authorization boundary or an accepted operational trust boundary ([#6](https://github.com/npstash/gustaw_rag_worker/issues/6)).
+- **MISSING:** release repository, immutable source commits, image digests, and certificate identity ([#7](https://github.com/npstash/gustaw_rag_worker/issues/7)).
+- **MISSING:** operator-provisioned credential mappings, disk UUIDs, and offline recovery material ([#8](https://github.com/npstash/gustaw_rag_worker/issues/8)).
 - **OPEN:** the container layout of the host rule for containers: each role runs as the user of `prepare.sh`, `HOME` is a tmpfs,
   and each XDG folder of the host user is mounted at the same path below `HOME`. The image holds no part of maya-agent-kit.
-  A host with a vault mounts it with `compose.override.yaml`. Do this change after the work of ADR-20261115-service_split ([#27](https://github.com/npstash/personal_workspace/issues/27)).
+  A host with a vault mounts it with `compose.override.yaml`. Do this change after the work of ADR-20261115-service_split ([#9](https://github.com/npstash/gustaw_rag_worker/issues/9)).
 - **OPEN:** the Compose files of section 9 give no file mount for a `<env>_FILE` secret, e.g. the TLS private key.
-  A host adds this mount, or the vault mounts, with `compose.override.yaml`. The container layout change replaces this ([#28](https://github.com/npstash/personal_workspace/issues/28)).
+  A host adds this mount, or the vault mounts, with `compose.override.yaml`. The container layout change replaces this ([#10](https://github.com/npstash/gustaw_rag_worker/issues/10)).
 
 All have explicit release gates in [PLAN.md](PLAN.md).
 They do not prevent completion of task 1.
