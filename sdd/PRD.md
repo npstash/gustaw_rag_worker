@@ -36,7 +36,7 @@
 - Authenticated MCP access to authorized accounts, with original links and recording filenames.
 - A secrets proxy that reads from the configured vault or, otherwise, from the environment.
 - One application image and a separate PostgreSQL container on the target host.
-- **MISSING:** Confirmation that the target host supports Ubuntu Server and Docker. [#1](https://github.com/npstash/gustaw_rag_worker/issues/1)
+- **MISSING:** Confirmation that the target host runs Ubuntu Server and supports Docker.
 - Compose builds and deployment, operator instructions, monitoring, and encrypted Borg backups.
 
 ### Out of scope (non-goals)
@@ -54,14 +54,11 @@ The [SRS](SRS.md) specifies source imports, extraction, retrieval, access contro
 
 ## 6. Non-functional requirements
 
-- **Freshness:** [QAS-001](QAS.md#qas-001--freshness).
-- **Retrieval latency:** [QAS-002](QAS.md#qas-002--retrieval-latency).
-- **Security:** [QAS-003](QAS.md#qas-003--security-boundary).
-- **Recovery:** [QAS-004](QAS.md#qas-004--recoverability).
-- **Crash consistency:** [QAS-005](QAS.md#qas-005--crash-consistency-and-bounded-recovery).
-- **Retrieval and extraction quality:** [QAS-006](QAS.md#qas-006--retrieval-and-extraction-usefulness).
-- **Resource control and availability:** [QAS-007](QAS.md#qas-007--resource-and-dependency-isolation).
-- **Backup failure reporting:** [QAS-008](QAS.md#qas-008--backup-failure-visibility).
+- **Performance:** [Discovery and publication freshness](QAS.md#qas-001--freshness) and [retrieval latency](QAS.md#qas-002--retrieval-latency).
+- **Security:** [Authorization and network boundaries](QAS.md#qas-003--security-boundary).
+- **Scalability:** —
+- **Availability:** [Recovery](QAS.md#qas-004--recoverability), [crash recovery](QAS.md#qas-005--crash-consistency-and-bounded-recovery), [dependency isolation](QAS.md#qas-007--resource-and-dependency-isolation), and [backup failure visibility](QAS.md#qas-008--backup-failure-visibility).
+- **Retrieval and extraction quality:** [Evidence usefulness](QAS.md#qas-006--retrieval-and-extraction-usefulness).
 
 ## 7. User stories (living layer — GitHub Issues)
 

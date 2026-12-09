@@ -7,14 +7,17 @@ Authenticated agents can retrieve evidence and find its original source.
 
 ## 2. Architectural drivers
 
-- The [SRS](SRS.md) defines source access, evidence extraction, publication, retrieval, and recovery.
-- The [QAS](QAS.md) defines the limits for freshness, search, authorization, recovery, evidence quality, and resource use.
-- The target host shares compute capacity with existing audio and model services.
+- **Functional requirements:** The [SRS](SRS.md) defines source access, evidence extraction, publication, retrieval, and recovery.
+- **Quality attributes:** The [QAS](QAS.md) defines the limits for freshness, search, authorization, recovery, evidence quality, and resource use.
+- **Constraints:** The target host shares compute capacity with existing audio and model services.
 - Sources can contain sensitive data and instructions. The worker treats source content as evidence.
 - Model processing stays local unless the operator explicitly permits a cloud route.
 - The worker uses one application image, configurable primary storage, and a separate backup disk.
 
 ## 3. System context (C4 level 1)
+
+**System boundary:** The project contains the worker and its local retrieval service.
+The users, source stores, external services, and backup disk are outside the boundary.
 
 ```mermaid
 flowchart LR
@@ -36,7 +39,20 @@ flowchart LR
     R -->|write encrypted Borg archives, filesystem| U[(Backup disk)]
 ```
 
-The operator manages the external services and grants source access.
+- **Operator:** Manages external services and grants source access.
+- **Authorized agent:** Retrieves evidence and original source references.
+- **gustaw_rag_worker:** Imports source data and serves authorized retrieval requests.
+- **Recording store:** Supplies local recording files.
+- **Nextcloud AIO:** Supplies photos through WebDAV.
+- **Gmail, Drive and Docs:** Supply authorized mail, document metadata, and document text.
+- **Local audio service:** Returns transcripts and speaker turns.
+- **Agent Broker:** Routes summary requests through isolated sessions.
+- **OpenCode or Claude SDK:** Runs sessions for the broker.
+- **Optional direct OpenCode:** Accepts model requests through its session API.
+- **Local model or permitted cloud service:** Generates output for the selected route.
+- **Local model services:** Supply vision output and embeddings.
+- **Backup disk:** Stores the encrypted archives.
+
 A result identifies the original resource. The source system controls access to that resource.
 
 ## 4. Containers (C4 level 2)
@@ -58,10 +74,14 @@ flowchart TB
     B -->|write encrypted archives, Borg| USB[(Separate disk)]
 ```
 
-The gateway, RAG service, and worker run as separate processes inside the application container.
+- **Application container:** Runs the gateway, RAG service, and worker as separate processes.
+- **PostgreSQL and pgvector:** Store jobs, authorization, source state, lexical indexes, and vectors.
+- **Backup container:** Exports a consistent database snapshot and archives the referenced artifacts.
+- **Immutable artifacts:** Store original captures and derived outputs.
+- **Separate disk:** Holds the encrypted backup repository.
+
 A supervisor stops the container if a required process exits unexpectedly.
 Docker restarts the container. Database leases preserve unfinished work.
-PostgreSQL stores jobs, authorization, source state, lexical indexes, and vectors.
 
 The backup container has no listener or model credentials. Only the backup role can access the backup repository.
 
@@ -105,7 +125,7 @@ Section 9 describes backup and restore.
 
 #### MCP endpoint
 
-The gateway serves MCP_PATH (`/mcp`) over TLS with Streamable HTTP.
+The gateway serves MCP_PATH (`/mcp`) over Streamable HTTP at MCP_PUBLIC_URL (HTTPS on the target host, port 8443, path /mcp).
 It negotiates the protocol with the SDK using MCP_PROTOCOL (`2025-11-25`).
 POST supports initialization, notifications, `tools/list`, and `tools/call`.
 GET returns the transport's method error when the gateway offers no event stream.
@@ -113,13 +133,13 @@ Responses use stateless JSON. A session identifier grants no access.
 
 | Operation | Input | Result |
 | --- | --- | --- |
-| `search` | Query, optional source, account and date filters, limit, opaque cursor | Ranked excerpts, citations, next cursor, retrieval mode, freshness |
-| `read_document` | Document ID, optional version, offset, bounded length | Authorized text, summary, evidence locators, warnings |
+| `search` | Query, optional source, account and date filters, optional limit, default SEARCH_LIMIT (10 results), maximum SEARCH_MAX_LIMIT (50 results), opaque cursor | Ranked excerpts, citations, next cursor, retrieval mode, freshness |
+| `read_document` | Document ID, optional version, offset, length up to READ_MAX_CHARS (16000 characters) | Authorized text, summary, evidence locators, warnings |
 | `get_source` | Document ID | Original URI or filename, account, revision, availability |
 | `source_status` | Optional authorized source IDs | Last successful scan, lag, degraded stages |
 
 The gateway requires a provisioned opaque bearer token on every request.
-It uses a constant-time comparison and checks the principal, grants, expiry, and revocation.
+It uses a constant-time comparison and checks the principal, grants, revocation, and expiry under TOKEN_TTL (90 days).
 Clients send the Authorization header and trust the local certificate authority.
 The gateway provides no OAuth discovery or token issuance.
 It rejects tokens in URLs and disables redirects and permissive CORS.
@@ -134,7 +154,8 @@ The public response for a denied ID matches the response for an absent ID.
 Authentication fails at the transport before tool dispatch.
 
 Tool errors contain a stable code, safe message, retry indicator, and opaque correlation ID.
-Codes include `invalid_argument`, `not_found`, `rate_limited`, `dependency_unavailable`, and `stale_cursor`.
+Codes include `invalid_argument`, `not_found`, `dependency_unavailable`, and `stale_cursor`.
+Exceeding MCP_REQUEST_RATE (60 requests/minute/principal) produces `rate_limited`.
 Section 7 describes retrieval.
 
 #### Internal RAG service
@@ -148,8 +169,8 @@ Database queries check authorization again. The worker can publish evidence but 
 | `PUT /internal/versions/{version_id}` | Stage a manifest and validated chunks. Repeated staging has the same effect. |
 | `POST /internal/versions/{version_id}/publish` | Replace the visible version atomically if its source generation remains current. |
 | `POST /internal/documents/{document_id}/hide` | Apply an idempotent tombstone with the reason and source generation. |
-| `POST /internal/search` | Accept a trusted principal, query, bounded filters, and pagination. |
-| `GET /internal/documents/{document_id}` | Read a bounded excerpt with authorization. |
+| `POST /internal/search` | Accept a trusted principal, query, and bounded filters. Return SEARCH_LIMIT (10 results) by default, up to SEARCH_MAX_LIMIT (50 results). |
+| `GET /internal/documents/{document_id}` | Authorize the read and return at most READ_MAX_CHARS (16000 characters). |
 | `GET /internal/health` | Return local liveness and readiness without document content. |
 
 The embedded local RAG service has a replaceable interface.
@@ -162,7 +183,7 @@ The CLI provides redacted status, diagnostics, retry, pause, reindex, backup, re
 It validates configuration offline and returns its fingerprint.
 The operator can request one discovery and processing cycle or continuous service.
 Destructive restore and purge operations require local confirmation.
-A local administrator restricts existing database roles and creates the schema. Migration sets no password.
+A local administrator restricts existing database roles and creates DB_SCHEMA (`rag`) in DB_NAME (`gustaw_rag_worker`). Migration sets no password.
 
 Principal registration requires a supplied token and explicit grants for registered sources.
 It rejects tokens shorter than MCP_TOKEN_MIN_CHARACTERS (43 characters) and stores only a SHA-256 digest.
@@ -190,12 +211,12 @@ The logger hashes source IDs where correlation permits it. Docker limits and rot
 | RAG publisher | Idempotent staging, conditional publication, tombstone | Stage executor |
 | Backup coordinator | Export a database snapshot with artifact pins | Backup scheduler, operator |
 
-#### Source connectors
+#### Source connector
 
-Recordings come from read-only roots. Periodic walks may use filesystem events as additional hints.
+Recordings come from read-only roots. Walks at POLL_INTERVAL (300 s) may use filesystem events as additional hints.
 Section 7 describes file stability, cursor commits, and incomplete inventories.
 
-Nextcloud uses a dedicated read-only account with an app password.
+A dedicated read-only account uses an app password at NEXTCLOUD_URL (HTTPS URL of the AIO frontend).
 The connector uses bounded-depth WebDAV `PROPFIND` and an ETag-checked `GET`.
 It never reads the AIO database or managed data directory.
 The identity is `oc:fileid`. A rename changes the locator, and an ETag indicates a revision.
@@ -239,7 +260,8 @@ An `invalid_grant` response blocks the account without repeated refresh attempts
 
 #### Audio adapter
 
-The adapter submits multipart `POST /v1/audio/transcriptions` with `response_format=verbose_json`.
+The adapter sends multipart `POST /v1/audio/transcriptions` to AUDIO_URL (HTTP through the Docker host gateway, port 38445).
+It requests `response_format=verbose_json` within AUDIO_TIMEOUT (14400 s).
 The local service profile adds `speakers=diarize` and `preferences=background,quality`.
 Generic OpenAI compatibility does not guarantee these extensions.
 The adapter reads dialogue, speaker status, segment times, and warnings.
@@ -256,12 +278,12 @@ The optional asynchronous service can lose a job after restart.
 The adapter saves the remote ID, polls the job, and requeues the original after a confirmed missing job.
 Repeated synchronous work also publishes idempotently.
 An unavailable diarizer blocks complete publication with `blocked_capability`.
-Explicit permission permits incomplete publication with the warning `diarization_incomplete`.
+ALLOW_INCOMPLETE_DIARIZATION (`false`) controls incomplete publication with the warning `diarization_incomplete`.
 
 #### Model adapters
 
-The default summary route uses Agent Broker with a dedicated local-only OpenCode agent.
-The broker uses Basic authentication, a session API, and server-sent events.
+The default summary route selects the dedicated local-only OpenCode agent BROKER_AGENT (`rag-local-example`).
+BROKER_URL (HTTPS through the Docker host gateway, port 38443) serves the session API and event stream with Basic authentication.
 The adapter creates an isolated session through `/agents/{agent}/sessions`.
 It connects the event stream before it submits the command to `/commands`.
 It saves session and command IDs and stores the validated final result before deleting the session.
@@ -272,24 +294,24 @@ The adapter checks session state and results after ambiguous delivery.
 The shared broker account has privileged access. It does not isolate individual agents.
 Production isolation uses a dedicated broker instance or gateway policy.
 The summary model never receives the broker credential.
-The optional direct OpenCode adapter uses the deployed server's OpenAPI session contract.
+The optional adapter uses the OpenAPI session contract at OPENCODE_URL (HTTP through the Docker host gateway, port 4096).
 The v1 adapter selects a model by provider and model ID.
 
 Neither the broker routes nor an OpenAI chat endpoint define the direct OpenCode interface.
 A route needs a verified contract and a working agent behind it.
 
-When broker sessions cannot accept images, the worker sends normalized bytes to a local OpenAI-compatible vision endpoint.
+When broker sessions cannot accept images, the worker sends normalized bytes to the OpenAI-compatible LM_STUDIO_URL (`http://192.0.2.18:1234/v1`).
 It sends no URL for the model to fetch.
 A fixture verifies the model can identify distinct objects and visible text.
 A successful HTTP response alone does not establish image support.
 
-The Ollama adapter calls `/api/embed` with truncation disabled.
-It rejects a dimension mismatch or a non-finite value.
-An embedding profile records model digest, dimensions, tokenizer profile, and normalization policy.
+The adapter calls `/api/embed` at OLLAMA_URL (HTTP through the Docker host gateway, port 11434) with truncation disabled.
+It rejects non-finite values and vectors that do not match EMBEDDING_DIMENSIONS (768 dimensions).
+The embedding profile identifies EMBEDDING_MODEL (`embeddinggemma`) by digest and records dimensions, tokenizer profile, and normalization policy.
 
 Optional cloud routes use Cloudflare GLM or Claude through the broker.
 MODEL_CLOUD_ALLOWED (`false`) controls disclosure of queries, source text, images, summaries, and diagnostics.
-A cloud route also requires a positive daily request cap.
+A cloud route also requires a positive daily request cap. Cloudflare uses CLOUD_REQUEST_CAP (0 requests/day).
 The operator verifies the route availability, model identity, quota, and image support before use.
 A failed local route cannot enable a cloud route.
 Quota counters persist on the primary disk.
@@ -297,7 +319,7 @@ Quota counters persist on the primary disk.
 All agent sessions disable tools, shell, files, web access, and MCP calls.
 The router rejects any route that cannot enforce this restriction.
 
-#### Secrets interface
+#### Secrets proxy
 
 Every process reads secrets through an unchanged copy of the secrets proxy.
 The proxy selects one provider at process startup. Section 8 defines the configuration and secret inputs.
@@ -344,9 +366,9 @@ Recording size and modification time must remain stable for FILE_STABLE_WINDOW (
 The connector hashes the final read and compares metadata before and after the read.
 It rejects symbolic link traversal and retries changed files.
 Nextcloud retries an ETag mismatch. Docs compares Drive metadata before and after extraction.
-Periodic reconciliation corrects missed edits.
+Reconciliation at RECONCILE_INTERVAL (86400 s) corrects missed edits.
 
-An explicit deletion event or repeated absence from complete scans confirms deletion.
+An explicit deletion event confirms deletion. Otherwise, MISSING_SCANS (2 scans) must complete without the document.
 An incomplete scan, missing root, or incorrect disk identity cannot remove unseen content.
 A confirmed access denial hides the affected document immediately.
 An authorization failure hides the account's collection.
@@ -357,16 +379,16 @@ SOURCE_ACCESS_TTL (86400 s) limits visibility until a successful access check.
 
 The stages are discovery, fetch, extraction, summary, embedding, and publication.
 Stage states include `pending`, `leased`, `retry_wait`, `blocked_capability`, `blocked_auth`, `dead_letter`, and `done`.
-The worker renews the fenced lease independently during a remote call.
+During a remote call, the worker renews JOB_LEASE (120 s) independently at LEASE_RENEW (30 s).
 An expired holder cannot publish or complete a job.
-Transient timeouts, quota errors, and server failures use bounded exponential delays with jitter.
-A server's `Retry-After` delay can exceed the local ceiling.
+After transient timeouts, quota errors, or server failures, exponential delays use BACKOFF_INITIAL (5 s), BACKOFF_MAX (900 s), and jitter.
+A server's `Retry-After` delay can exceed BACKOFF_MAX (900 s).
 
-The attempt count includes the initial attempt.
+JOB_ATTEMPTS (6 attempts) includes the initial attempt.
 An exhausted retry budget, permanent schema error, or unsupported type leaves visible terminal work.
 The operator can retry a job. Credential failures block the account and preserve its retry budget.
 
-A fair scheduler services separate source queues.
+The scheduler shares WORKER_CONCURRENCY (2 jobs) among source queues and respects MODEL_CONCURRENCY (1 request) for model work.
 QUEUE_HIGH_WATER (10000 jobs) limits discovery. The repository retains excess page events with their continuation cursor.
 It admits them as space becomes available.
 A recovering source can process jobs while its evidence stays hidden.
@@ -374,7 +396,8 @@ A complete fresh scan restores visibility in the transaction that commits its ch
 
 The worker normalizes supported photos and applies orientation correction before vision processing.
 It disables external entities, network resolution, active HTML, and unsupported decoder formats.
-Byte, pixel, memory, and execution-time limits apply before the worker processes untrusted content.
+SOURCE_MAX_BYTES (33554432 bytes) limits source objects, and SOURCE_MEMORY_CEILING (67108864 bytes) caps the configured buffer size.
+The worker enforces IMAGE_MAX_PIXELS (40000000 pixels), process memory limits, and decoder deadlines on untrusted content.
 A malformed input receives a redacted terminal error. Unrelated jobs continue.
 
 A failed database connection stops publication and cursor commits. Durable jobs resume after reconnection.
@@ -387,7 +410,8 @@ The smaller of the configured size and verified embedding context limits the chu
 The worker counts provider tokens separately from embedding tokens.
 For a long document, it summarizes bounded groups and reduces their summaries.
 
-Each reduction carries evidence IDs. Each request reserves output capacity.
+Each reduction carries evidence IDs.
+Summary requests have a MODEL_TIMEOUT (600 s) deadline and reserve SUMMARY_OUTPUT_TOKENS (512 tokens) for output.
 Validation checks evidence IDs against the input version and rejects detectable unsupported claims.
 Uncertainties remain visible. QAS-006 measures factual support on a sample.
 
@@ -410,7 +434,7 @@ sequenceDiagram
 
 PostgreSQL uses its `simple` text-search configuration for mixed Polish and English text.
 The service uses multilingual embeddings and exact vector search inside authorized partitions.
-It combines lexical and vector ranks by reciprocal rank fusion with RRF_K (60).
+It combines up to CANDIDATE_LIMIT (100 candidates/channel) using reciprocal rank fusion with RRF_K (60).
 It searches extracted evidence and summaries separately. Source evidence takes precedence in citations.
 A synthetic excerpt carries an explicit label.
 
@@ -423,7 +447,7 @@ A changed generation invalidates the cursor.
 
 The publisher builds a new processing or embedding profile beside the active profile.
 It checks corpus coverage and quality before it switches profiles in a transaction.
-It retains the prior profile through the rollback window.
+It retains the prior profile through OBSOLETE_RETENTION (7 days).
 A deletion or permission change supersedes older work through the source generation check.
 The publisher removes visible chunks immediately.
 
@@ -455,7 +479,7 @@ All SQL uses parameters and explicit transactions.
 
 ### 8.2 Artifacts and identity
 
-An immutable artifact has a SHA-256 digest and a path below the data root.
+An immutable artifact has a SHA-256 digest and a path below DATA_ROOT (`/data`).
 The repository writes a temporary file, flushes it, renames it atomically, then commits the reference.
 A failed transaction leaves an unreferenced blob for garbage collection.
 Deduplication preserves separate document identities, permissions, and original references.
@@ -505,7 +529,7 @@ Readiness checks cover DNS, certificates, disk identity, access rights, schema, 
 A missing capability blocks only the affected source or route and appears in local status.
 Missing TLS or authentication prevents the MCP listener from starting.
 
-The configuration uses `credentials.vault` and a logical name map in `credentials.secrets`.
+The configuration uses VAULT (empty text) and a logical name map in `credentials.secrets`.
 Each mapping has `entry`, `key`, and `env`. These select the vault entry, field, and environment variable.
 Each entry field has its own logical name. Source and model configuration refer to those names.
 The configuration holds no secret values.
@@ -531,7 +555,7 @@ The tool needs cryptography, keyring, and controlled write access to its access 
 
 Runtime processes never enroll a clone or change administrative keys.
 
-With an empty vault setting, the environment provider reads the configured variable or its corresponding `_FILE` path.
+With VAULT (empty text), the environment provider reads the configured variable or its corresponding `_FILE` path.
 A file can carry a multiline value. The provider removes both variables after reading.
 The application reads only its database, TLS, cursor, and enabled dependency secrets.
 The backup role reads only its database password and Borg passphrase.
@@ -542,11 +566,26 @@ A token uses URL-safe text from at least MCP_TOKEN_MIN_BYTES (32 bytes) of rando
 Each token has its own logical name.
 The operator restarts the affected containers after a secret changes.
 
+### 8.5 Model request state
+
+The model router owns the SQLite quota database on the primary disk.
+Each record stores the request count for one cloud route and UTC date.
+A transaction reserves a request before the router calls the provider.
+
+The broker model adapter owns session and result records on the primary disk.
+Their shared key hashes the broker endpoint, workspace, client, model, instruction, and evidence.
+A session record contains the broker endpoint, session ID, and command ID.
+A result record contains the validated summary for that request.
+A lock for each key protects both records.
+
 ## 9. Deployment
 
-### Target environment and images
+- **Deployment and configuration:** [README.md](../README.md)
 
-The deployment requires Ubuntu Server and Docker Compose on Intel NUC 15 hardware.
+### 9.1 Target environment and images
+
+The deployment requires Ubuntu Server and Docker Compose.
+**MISSING:** The target hardware, including CPU, memory, and disk capacities. [#1](https://github.com/npstash/gustaw_rag_worker/issues/1)
 Compose builds the common application image from a Git context at an immutable project commit.
 Git contexts supply build inputs without maintaining a clone on the target host.
 BuildKit secrets or SSH forwarding provide private repository access.
@@ -562,7 +601,7 @@ The maintenance role runs once and has no published port.
 | FastAPI, Uvicorn | Application | Internal HTTP and TLS service |
 | Official MCP Python SDK | Application | Protocol negotiation, tool schemas, Streamable HTTP |
 | SQLAlchemy, asyncpg, Alembic | Application and maintenance | Persistence, PostgreSQL access, migrations |
-| HTTPX, google-auth | Application | Bounded HTTP calls and access-token refresh |
+| HTTPX, google-auth | Application | HTTP calls subject to HTTP_TIMEOUT (60 s) and access-token refresh |
 | Python email parser, lxml | Application | MIME and safe HTML text extraction |
 | Pillow, pillow-heif | Application | Photo decode, orientation correction, normalization |
 | FFmpeg | Application | Audio normalization and bounded parts |
@@ -578,7 +617,7 @@ The dependency map locates both under the project layout.
 Without a vault, each role receives a separate private environment file with mode 600.
 
 The operator supplies the database bootstrap password through a file on the target host's tmpfs.
-The operator creates the application and backup database roles and passwords.
+The operator creates database roles DB_APP_USER (`rag_app`) and DB_BACKUP_USER (`rag_backup`) and their passwords.
 The initialized database starts without the bootstrap mount. Database connections never use trust authentication.
 Application roles cannot create extensions, manage roles, or bypass maintenance coordination.
 A separate local administrator performs migrations.
@@ -587,11 +626,11 @@ The TLS private key stays in process memory or private runtime tmpfs.
 Public certificates and trust anchors use read-only configuration.
 Borg receives its passphrase through a protected file descriptor. Borg arguments and environment contain no passphrase.
 
-### Storage and network
+### 9.2 Storage and network
 
-The primary and backup roots use separate physical disks with filesystem UUIDs.
+PRIMARY_ROOT (`/srv/rag-data`) and BACKUP_ROOT (`/srv/rag-backup`) use separate physical disks with filesystem UUIDs.
 Linux filesystems provide permissions and atomic rename.
-The application, database, and backup directories have separate owners. Recordings mount read-only.
+The application, database, and backup directories have separate owners. RECORDINGS_ROOT (`/srv/phone-recordings`) mounts read-only.
 The primary disk stores the database, artifacts, backup staging, and request counters.
 A measured capacity shortfall permits relocation of database storage with a fresh backup and restore check.
 
@@ -603,14 +642,15 @@ A preflight verifies mount identity before PostgreSQL starts.
 Long bind mounts disable automatic directory creation.
 The application and backup roles verify configured marker contents, device identity, and free space before writes.
 A missing or incorrect primary disk stops writes and prevents readiness or inferred removals.
-Low space stops new fetches and preserves durable work.
+Below MIN_FREE_BYTES (10737418240 bytes) of free space, new fetches stop and durable work remains available.
 
 Loss of the backup disk during operation marks recovery stale and prevents pruning. Imports continue.
 
-Only the application publishes MCP_PORT (8443 TCP) on the selected LAN address.
-It terminates TLS inside the container.
-The firewall and Docker forwarding rules restrict IPv4 and IPv6 clients to the permitted LAN.
-The internal RAG listener uses container loopback. PostgreSQL uses only a private Docker network.
+Only the application publishes MCP_PORT (8443 TCP) on LAN_BIND_IP (192.0.2.15).
+Inside the container, the listener at MCP_CONTAINER_HOST (0.0.0.0) terminates TLS.
+The firewall and Docker forwarding rules restrict IPv4 and IPv6 clients to the permitted LAN, configured by LAN_ALLOWED_CIDR (192.0.2.0/24).
+The internal RAG listener uses RAG_BIND (`127.0.0.1:8081`).
+Only the private Docker network exposes DB_HOST (Compose service `db`) at DB_PORT (5432 TCP).
 The backup service has only the private database network and no listener.
 
 Health and metrics have no LAN port.
@@ -627,13 +667,13 @@ The deployment permits HTTP model traffic only on a trusted isolated network.
 An untrusted LAN segment requires a verified TLS frontend or encrypted tunnel.
 Google, broker, and Nextcloud connections verify certificates with the configured trust anchors.
 
-### Backup and restore
+### 9.3 Backup and restore
 
-The backup role owns a dedicated encrypted Borg repository on the backup disk.
+The backup role owns the encrypted BORG_REPOSITORY (`/backup/borg/gustaw_rag_worker`) on the backup disk.
 The repository uses BORG_ENCRYPTION (`repokey-blake2`) with a pinned stable Borg release.
 It shares neither the Nextcloud backup repository nor its key.
 The backup contains imported captures, derived evidence, relational state, queues, profiles, and redacted audit records.
-It includes the schema version, role definitions without passwords, certificates, non-secret configuration, release lock, and manifests.
+It includes CONFIG_SCHEMA (version 1), role definitions without passwords, certificates, non-secret configuration, the release lock, and manifests.
 Source servers retain responsibility for their other content.
 Temporary files, incomplete downloads, model binaries, and build caches are outside the archive.
 
@@ -687,7 +727,7 @@ An incompatible migration requires the previous image and a compatible snapshot 
 The system does not downgrade schemas or PostgreSQL major versions automatically.
 Changed extractors, prompts, or models change the processing-profile hash.
 
-### Verification environment
+### 9.4 Verification environment
 
 Static, unit, functional, and quality checks use `tests/static/`, `tests/unit/`, `tests/functional/`, and `tests/qas/`, respectively.
 Each phase runs even if a previous phase fails. Test output belongs in the project's `.local_assets/` directory.
@@ -713,7 +753,7 @@ The [STP](STP.md) defines manual procedures.
 ## 12. Default values
 
 The [SRS](SRS.md#default-values) defines the vault selection default.
-The [QAS](QAS.md#default-values) defines evaluation values and container memory limits.
+The [QAS](QAS.md#default-values) defines evaluation values, the configured backup interval, and container memory limits.
 The endpoint rows below describe the address roles without deployment host names.
 
 | Name | Default | Unit | Configuration key | Meaning |
@@ -740,14 +780,14 @@ The endpoint rows below describe the address roles without deployment host names
 | DB_APP_USER | rag_app | identifier | database.app_user | Restricted application role |
 | DB_BACKUP_USER | rag_backup | identifier | database.backup_user | Snapshot and coordination role |
 | MCP_TOKEN_MIN_BYTES | 32 | bytes | — | Minimum random input for an operator-supplied token |
-| MCP_TOKEN_MIN_CHARACTERS | 43 | characters | Internal | Minimum length of a given MCP bearer token |
+| MCP_TOKEN_MIN_CHARACTERS | 43 | characters | — | Minimum length of a given MCP bearer token |
 | TOKEN_TTL | 90 | days | mcp.token_ttl_days | Maximum baseline token lifetime |
 | MCP_REQUEST_BYTES | 1048576 | bytes | mcp.request_bytes | Maximum request size |
 | MCP_REQUEST_TIMEOUT | 60 | s | mcp.request_timeout_seconds | Authenticated request deadline |
 | MCP_CONCURRENT_REQUESTS | 2 | requests | mcp.concurrent_requests_per_principal | Concurrent requests per principal |
-| BACKUP_COMMAND_TIMEOUT | 3600 | s | Internal | Backup subprocess deadline |
-| BACKUP_OUTPUT_MAX | 1048576 | bytes | Internal | Backup command output limit |
-| BACKUP_COPY_BLOCK | 1048576 | bytes | Internal | Artifact copy block |
+| BACKUP_COMMAND_TIMEOUT | 3600 | s | — | Backup subprocess deadline |
+| BACKUP_OUTPUT_MAX | 1048576 | bytes | — | Backup command output limit |
+| BACKUP_COPY_BLOCK | 1048576 | bytes | — | Artifact copy block |
 | MCP_REQUEST_RATE | 60 | requests/minute/principal | mcp.requests_per_minute_per_principal | Rate ceiling |
 | READ_MAX_CHARS | 16000 | characters | mcp.read_max_characters | Bounded document read |
 | CHUNK_TOKENS | 512 | tokens | rag.chunk_tokens | Target chunk size |
@@ -773,7 +813,7 @@ The endpoint rows below describe the address roles without deployment host names
 | AUDIO_TIMEOUT | 14400 | s | worker.audio_timeout_seconds | Long recording request deadline |
 | QUEUE_HIGH_WATER | 10000 | jobs | worker.queue_high_water | Discovery backpressure threshold |
 | SOURCE_MAX_BYTES | 33554432 | bytes | worker.source_max_bytes | Maximum source object |
-| SOURCE_MEMORY_CEILING | 67108864 | bytes | validation ceiling | Maximum buffered source size |
+| SOURCE_MEMORY_CEILING | 67108864 | bytes | — | Maximum buffered source size |
 | IMAGE_MAX_PIXELS | 40000000 | pixels | worker.image_max_pixels | Decoder memory defense |
 | AUDIT_RETENTION | 30 | days | worker.audit_retention_days | Redacted audit lifetime |
 | OBSOLETE_RETENTION | 7 | days | worker.obsolete_version_retention_days | Old version rollback and garbage-collection delay |
@@ -791,7 +831,6 @@ The endpoint rows below describe the address roles without deployment host names
 | AUDIO_OVERLAP | 2 | s | audio.overlap_seconds | Cross-part timestamp overlap |
 | ALLOW_INCOMPLETE_DIARIZATION | false | boolean | audio.allow_incomplete_diarization | Keep complete-audio requirement strict |
 | NEXTCLOUD_URL | HTTPS URL of the AIO frontend | URL | sources.nextcloud.base_url | Example AIO frontend |
-| BACKUP_INTERVAL | 86400 | s | backup.interval_seconds | Scheduled snapshot interval |
 | BORG_REPOSITORY | /backup/borg/gustaw_rag_worker | path | backup.repository | Dedicated archive repository |
 | BORG_ENCRYPTION | repokey-blake2 | Borg mode | backup.encryption | Borg stable-series encrypted repository |
 | KEEP_DAILY | 7 | archives | backup.keep_daily | Daily retention buckets |
