@@ -62,15 +62,15 @@ All targets are unmeasured until implementation verification.
 
 ## 7. User stories
 
-These are local backlog items. GitHub issues remain uncreated because this task requests documentation.
+Each entry links to its issue.
 
-| Story | Need | Requirements | Increment | Status |
+| Story | Need | Requirements | Increment | Link |
 | --- | --- | --- | --- | --- |
-| US-01 | Import recordings with speaker turns | REQ-001–004, REQ-010–012 | I-02 | Specified |
-| US-02 | Find photographed information | REQ-005, REQ-013–014 | I-03 | Specified |
-| US-03 | Search selected mail accounts | REQ-006–007, REQ-015 | I-04 | Specified |
-| US-04 | Search current Google Docs | REQ-008–009, REQ-016 | I-04 | Specified |
-| US-05 | Retrieve reliable evidence | REQ-017–024 | I-05 | Specified |
-| US-06 | Protect accounts and credentials | REQ-025–031 | I-01, I-05 | Specified |
-| US-07 | Recover after storage failure | REQ-032–038 | I-06 | Specified |
-| US-08 | Operate without manual import work | REQ-039–044 | I-01, I-06 | Specified |
+| US-01 | Import recordings with speaker turns | REQ-001–004, REQ-010–012 | I-02 | [#29](https://github.com/npstash/personal_workspace/issues/29) |
+| US-02 | Find photographed information | REQ-005, REQ-013–014 | I-03 | [#30](https://github.com/npstash/personal_workspace/issues/30) |
+| US-03 | Search selected mail accounts | REQ-006–007, REQ-015 | I-04 | [#31](https://github.com/npstash/personal_workspace/issues/31) |
+| US-04 | Search current Google Docs | REQ-008–009, REQ-016 | I-04 | [#32](https://github.com/npstash/personal_workspace/issues/32) |
+| US-05 | Retrieve reliable evidence | REQ-017–024 | I-05 | [#33](https://github.com/npstash/personal_workspace/issues/33) |
+| US-06 | Protect accounts and credentials | REQ-025–031 | I-01, I-05 | [#34](https://github.com/npstash/personal_workspace/issues/34) |
+| US-07 | Recover after storage failure | REQ-032–038 | I-06 | [#35](https://github.com/npstash/personal_workspace/issues/35) |
+| US-08 | Operate without manual import work | REQ-039–044 | I-01, I-06 | [#36](https://github.com/npstash/personal_workspace/issues/36) |

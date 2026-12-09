@@ -18,7 +18,6 @@ The release gates below remain open until the operator records their evidence.
 Implement contracts and verified fakes before their consumers.
 Keep all source connectors independent from model-provider implementations.
 Keep actual host configuration outside source-controlled examples.
-Create GitHub issues from PRD stories only when repository implementation work authorizes that step.
 
 ## Release gates
 
