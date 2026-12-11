@@ -71,6 +71,7 @@
 - **Response measure:** Recall at EVAL_TOP_K (10 results) reaches RECALL_TARGET (0.85 fraction). Citation validity equals CITATION_TARGET (1.0 fraction). Human-rated summary support reaches SUPPORT_TARGET (0.95 fraction). Diarization error stays within DIARIZATION_TARGET (0.25 fraction) on annotated recordings with consent.
 - **Related ADR:** —
 - **Verification (test):** STP: Evidence quality
+- **MISSING:** The diarization scorer, treatment of overlapping speech, and speaker label alignment policy. [#22](https://github.com/npstash/gustaw_rag_worker/issues/22)
 
 ## QAS-007 — Resource and dependency isolation
 

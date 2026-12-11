@@ -475,7 +475,7 @@ All SQL uses parameters and explicit transactions.
 | `grants` | Principal UUID, account or source selector, permissions | Access requires an explicit grant. |
 | `profiles` | Profile UUID, model digest, dimensions, prompt hash, extractor version, active flag | Configuration fingerprints are immutable. |
 | `backups` | Snapshot UUID, time, archive ID, manifest hash, state, pin expiry | A successful archive has a verified complete manifest. |
-| `audit` | Time, correlation ID, principal or job ID, action, status | Records exclude content and secret values. |
+| `audit` | Time, correlation ID, principal or job ID, action, status | Retain redacted records for AUDIT_RETENTION (30 days). Exclude content and secret values. |
 
 ### 8.2 Artifacts and identity
 
@@ -580,7 +580,7 @@ A lock for each key protects both records.
 
 ## 9. Deployment
 
-- **Deployment and configuration:** [README.md](../README.md)
+- **Deployment and configuration:** —
 
 ### 9.1 Target environment and images
 
@@ -630,7 +630,7 @@ Borg receives its passphrase through a protected file descriptor. Borg arguments
 
 PRIMARY_ROOT (`/srv/rag-data`) and BACKUP_ROOT (`/srv/rag-backup`) use separate physical disks with filesystem UUIDs.
 Linux filesystems provide permissions and atomic rename.
-The application, database, and backup directories have separate owners. RECORDINGS_ROOT (`/srv/phone-recordings`) mounts read-only.
+The application runs as APPLICATION_UID (10001 UID/GID). The application, database, and backup directories have separate owners. RECORDINGS_ROOT (`/srv/phone-recordings`) mounts read-only.
 The primary disk stores the database, artifacts, backup staging, and request counters.
 A measured capacity shortfall permits relocation of database storage with a fresh backup and restore check.
 
@@ -653,7 +653,13 @@ The internal RAG listener uses RAG_BIND (`127.0.0.1:8081`).
 Only the private Docker network exposes DB_HOST (Compose service `db`) at DB_PORT (5432 TCP).
 The backup service has only the private database network and no listener.
 
-Health and metrics have no LAN port.
+Health checks and metrics have no LAN port. Each Compose health check uses HEALTH_TIMEOUT (5 s).
+
+| Health check | Interval | Consecutive failures before the container becomes unhealthy |
+| --- | --- | --- |
+| Application | APP_HEALTH_INTERVAL (30 s) | APP_HEALTH_RETRIES (3 attempts) |
+| Database | DB_HEALTH_INTERVAL (10 s) | DB_HEALTH_RETRIES (6 attempts) |
+
 The application has outbound access to Google and permitted model services.
 Containers require no host network, privileged mode, or Docker socket.
 
@@ -672,13 +678,13 @@ Google, broker, and Nextcloud connections verify certificates with the configure
 The backup role owns the encrypted BORG_REPOSITORY (`/backup/borg/gustaw_rag_worker`) on the backup disk.
 The repository uses BORG_ENCRYPTION (`repokey-blake2`) with a pinned stable Borg release.
 It shares neither the Nextcloud backup repository nor its key.
-The backup contains imported captures, derived evidence, relational state, queues, profiles, and redacted audit records.
+The backup contains imported captures, derived evidence, relational state, queues, profiles, and redacted audit records within AUDIT_RETENTION (30 days).
 It includes CONFIG_SCHEMA (version 1), role definitions without passwords, certificates, non-secret configuration, the release lock, and manifests.
 Source servers retain responsibility for their other content.
 Temporary files, incomplete downloads, model binaries, and build caches are outside the archive.
 
 A maintenance lock coordinates writers that change visible state or credential metadata.
-The coordinator drains active publications and captures the referenced artifacts from a repeatable-read database snapshot.
+The coordinator drains active publications. It copies artifacts referenced by the repeatable-read snapshot in blocks of BACKUP_COPY_BLOCK (1048576 bytes).
 Garbage collection cannot delete pinned artifacts.
 The matching PostgreSQL dump client uses the exported snapshot while the exporting transaction remains open.
 The coordinator records the durable dump, artifact pins, manifest, and hashes before releasing publication coordination.
@@ -689,6 +695,7 @@ It copies broker session and result records under their command locks outside th
 Recovery does not depend on a live broker session.
 
 Borg archives the staged data and pinned artifacts.
+Each backup command has a BACKUP_COMMAND_TIMEOUT (3600 s) deadline and a BACKUP_OUTPUT_MAX (1048576 bytes) output limit.
 The coordinator verifies the archive, records the completion time, then releases the pins.
 A failed archive retains its pins and the last verified archive.
 Cleanup of expired pins requires a verified orphan check.
