@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
 import json
@@ -15,14 +16,16 @@ from unittest.mock import Mock, create_autospec
 
 from uuid import uuid4
 
+from maya_auth import CredentialStore
+from rig import configuration
+
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from gustaw_rag_worker.backup import BackupManager, CommandResult, SubprocessExecutor
 from gustaw_rag_worker.artifacts import FileArtifactStore
-from gustaw_rag_worker.config import load_config
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 from gustaw_rag_worker.storage import MountIdentity, StorageChecker, StorageError
 from gustaw_rag_worker.contracts import Principal, SourceEvent, SourceKind, SourcePage, OriginalReference
 from gustaw_rag_worker.repository import PostgresRepository
@@ -49,32 +52,30 @@ class DatabaseExecutor(SubprocessExecutor):
         return CommandResult(0)
 
 
+@dataclass(frozen=True)
 class RecordedSecrets(Secrets):
-    """Give one fixture value for each secret name and record the names."""
+    """Give the secrets of the fake store and record the names."""
 
-    def __init__(self, value: str) -> None:
-        self.value: str = value
-        self.names: list[str] = []
+    names: list[str] = field(default_factory=list)
 
     def get_secret(self, name: str) -> str:
         self.names.append(name)
-        return self.value
+        return super().get_secret(name=name)
 
 
-def manager(root: Path, executor: DatabaseExecutor) -> BackupManager:
-    example = Path(__file__).resolve().parents[5] / "local/configs/gustaw_rag_worker/config.example.json"
-    config = load_config(example, production=False)
+def manager(root: Path, executor: DatabaseExecutor, store: CredentialStore) -> BackupManager:
+    config = configuration()
     storage = config.storage.model_copy(update={"data_root": str(root / "primary"), "backup_root": str(root / "backup"),
                                                 "primary_uuid": "primary-uuid", "backup_uuid": "backup-uuid",
                                                 "primary_marker": "primary", "backup_marker": "backup", "minimum_free_bytes": 1})
     backup = config.backup.model_copy(update={"enabled": True, "repository": str(root / "backup" / "borg" / "gustaw_rag_worker"),
                                              "staging_root": str(root / "primary" / "staging")})
-    config = config.model_copy(update={"example_only": False, "storage": storage, "backup": backup})
+    config = config.model_copy(update={"storage": storage, "backup": backup})
     checker_mock = create_autospec(StorageChecker, instance=True)
     checker_mock.check.return_value = (MountIdentity(root / "primary", root.stat().st_dev, "primary", "uuid-one"),)
     checker_mock.check_backup.return_value = MountIdentity(root / "backup", root.stat().st_dev, "backup", "uuid-two")
     artifact_store = FileArtifactStore(root / "primary" / "artifacts")
-    return BackupManager(config, RecordedSecrets("fixture-no-authority"), cast(PostgresRepository, create_autospec(PostgresRepository, instance=True)),
+    return BackupManager(config, RecordedSecrets(store=store, credentials=config.credentials), cast(PostgresRepository, create_autospec(PostgresRepository, instance=True)),
                          artifact_store, executor=executor, storage_checker=cast(StorageChecker, checker_mock))
 
 
@@ -104,13 +105,13 @@ def configure_database(backup: BackupManager, postgres_url: str, schema: str) ->
     backup.config = backup.config.model_copy(update={"database": database})
 
 
-def test_exported_snapshot_blocks_writer_and_real_dump_survives_release(postgres_url: str, tmp_path: Path) -> None:
+def test_exported_snapshot_blocks_writer_and_real_dump_survives_release(postgres_url: str, tmp_path: Path, store: CredentialStore) -> None:
     async def run() -> None:
         engine = create_async_engine(postgres_url, hide_parameters=True)
         schema = "backup_" + uuid4().hex
         repository = PostgresRepository(engine, schema)
         executor = DatabaseExecutor(tmp_path / "archive", pg_binary())
-        backup = manager(tmp_path, executor)
+        backup = manager(tmp_path, executor, store)
         configure_database(backup, postgres_url, schema)
         backup.repository = repository
         try:
@@ -135,7 +136,7 @@ def test_exported_snapshot_blocks_writer_and_real_dump_survives_release(postgres
     asyncio.run(run())
 
 
-def test_backup_and_isolated_restore_invalidate_tokens_leases_and_access(postgres_url: str, tmp_path: Path) -> None:
+def test_backup_and_isolated_restore_invalidate_tokens_leases_and_access(postgres_url: str, tmp_path: Path, store: CredentialStore) -> None:
     async def run() -> None:
         engine = create_async_engine(postgres_url, hide_parameters=True)
         schema = "backup_" + uuid4().hex
@@ -143,7 +144,7 @@ def test_backup_and_isolated_restore_invalidate_tokens_leases_and_access(postgre
         target_name = "restore_" + uuid4().hex
         target_engine = create_async_engine(make_url(postgres_url).set(database=target_name), hide_parameters=True)
         executor = DatabaseExecutor(tmp_path / "archive", pg_binary())
-        backup = manager(tmp_path, executor)
+        backup = manager(tmp_path, executor, store)
         configure_database(backup, postgres_url, schema)
         backup.repository = repository
         try:
@@ -210,7 +211,7 @@ class RealBorgExecutor(DatabaseExecutor):
         return await self.real.run(command, cwd=cwd, environment=child_environment, pass_fds=pass_fds)
 
 
-def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, tmp_path: Path) -> None:
+def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, tmp_path: Path, store: CredentialStore) -> None:
     async def run() -> None:
         engine = create_async_engine(postgres_url, hide_parameters=True)
         schema = "backup_" + uuid4().hex
@@ -218,7 +219,7 @@ def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, 
         target_engine = create_async_engine(make_url(postgres_url).set(database=target_name), hide_parameters=True)
         repository = PostgresRepository(engine, schema)
         executor = RealBorgExecutor(tmp_path / "unused", pg_binary())
-        backup = manager(tmp_path, executor)
+        backup = manager(tmp_path, executor, store)
         configure_database(backup, postgres_url, schema)
         backup.repository = repository
         try:
@@ -255,8 +256,8 @@ def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, 
                 await connection.execute(text(f"CREATE DATABASE {target_name}"))
             async with target_engine.begin() as connection:
                 await connection.execute(text("CREATE EXTENSION vector"))
-            target_database = backup.config.database.model_copy(update={"name": target_name, "password_secret": "fresh-target"})
-            target_provider = RecordedSecrets("isolated-database-fixture")
+            target_database = backup.config.database.model_copy(update={"name": target_name, "password_secret": "restore_target_password"})
+            target_provider = RecordedSecrets(store=store, credentials=backup.config.credentials)
             primary = Path(backup.config.storage.data_root)
             primary.rename(tmp_path / "removed-primary")
             cast(Mock, backup.storage_checker.check).side_effect = StorageError("Primary missing")
@@ -276,7 +277,7 @@ def test_real_borg_archive_verification_and_isolated_restore(postgres_url: str, 
             assert (restored_broker / (identity + ".lock")).read_bytes() == b""
             assert not restored.recovery_ready
             assert not primary.exists()
-            assert target_provider.names == ["fresh-target", "fresh-target"]
+            assert target_provider.names == ["restore_target_password", "restore_target_password"]
             assert (restored.target / ".paused").is_file()
             assert (restored.target / "artifacts" / digest[:2] / digest).read_bytes() == b"real borg artifact"
             assert [command[1] for command in executor.commands if command[0] == "borg"] == [

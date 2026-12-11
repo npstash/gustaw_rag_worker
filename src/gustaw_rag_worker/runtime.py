@@ -28,7 +28,7 @@ from gustaw_rag_worker.sources import (
     GoogleDocsConnector, GoogleOAuth, GmailConnector, LocalRecordingConnector,
     NextcloudWebDAVConnector, SourceConnector,
 )
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 
 
 ModelOperation = Literal["summary", "vision", "audio", "embedding"]
@@ -151,7 +151,7 @@ async def require_local_endpoint(endpoint: str) -> None:
 def _headers(secrets: Secrets, name: str | None) -> dict[str, str]:
     if name is None:
         return {}
-    return {"Authorization": "Bearer " + secrets.get_secret(name)}
+    return {"Authorization": "Bearer " + secrets.get_secret(name=name)}
 
 
 def connectors(config: AppConfig, secrets: Secrets, client: httpx.AsyncClient) -> dict[str, SourceConnector]:
@@ -268,15 +268,15 @@ class ConfiguredModelAdapter:
                 embedding_headers=embedding_headers, audio_headers=audio_headers,
             )
             if operation == "summary" and route in ("opencode", "cloudflare"):
-                auth = httpx.BasicAuth(self.secrets.get_secret(config.models.opencode.username_secret),
-                                       self.secrets.get_secret(config.models.opencode.password_secret))
+                auth = httpx.BasicAuth(self.secrets.get_secret(name=config.models.opencode.username_secret),
+                                       self.secrets.get_secret(name=config.models.opencode.password_secret))
                 async with httpx.AsyncClient(transport=PinnedLocalTransport(), trust_env=False, auth=auth) as upstream:
                     async with httpx.AsyncClient(transport=OpenCodeTransport(upstream, text_url, text_model, config.models.broker.agent)) as translated:
                         local.client = translated
                         yield local
             elif operation == "summary" and route in ("broker_local", "claude"):
-                broker_auth = httpx.BasicAuth(self.secrets.get_secret(config.models.broker.username_secret),
-                                              self.secrets.get_secret(config.models.broker.password_secret))
+                broker_auth = httpx.BasicAuth(self.secrets.get_secret(name=config.models.broker.username_secret),
+                                              self.secrets.get_secret(name=config.models.broker.password_secret))
                 context: ssl.SSLContext = ssl.create_default_context(cafile=config.models.broker.ca_file)
                 async with httpx.AsyncClient(transport=PinnedLocalTransport(context), trust_env=False,
                     auth=broker_auth) as broker_client:

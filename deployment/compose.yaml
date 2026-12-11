@@ -1,8 +1,6 @@
 # Resolve secrets, mounted disks, capability checks, and immutable release pins before deployment.
-# Secrets come from the vault of credentials.vault, or else from the environment (see sdd/CONFIGURATION.md).
-# Without a vault, the env_file of each role gives its variables. A file secret uses <ENV>_FILE and a host mount.
-# With a vault, compose.override.yaml of the host mounts the vault at /app/vault-rag_worker (read-write)
-# and tools/auth of maya-agent-kit at /app/maya/tools/auth (read-only). dependencies.txt finds them.
+# The credential store of maya-auth gives the secrets: first the credential daemon at credentials.socket,
+# then the variables of the env_file of each role. A file secret uses <ENV>_FILE and a host mount.
 name: gustaw_rag_worker
 
 x-application-image: &application-image

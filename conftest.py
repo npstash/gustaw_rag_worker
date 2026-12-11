@@ -1,4 +1,8 @@
-"""Keep pytest temporary files inside this project."""
+"""Keep pytest temporary files inside this project. Give the credential store of the test process.
+
+maya-auth gives one store and one preload to each process. The fixture ``store`` makes the fake store one time
+and preloads each secret of the test configuration, as the service does at its start.
+"""
 
 from collections.abc import Iterator
 from importlib.machinery import ModuleSpec
@@ -9,6 +13,10 @@ import subprocess
 from shlex import quote
 
 import pytest
+from maya_auth import CredentialStore, CredentialStoreFactory
+from rig import CREDENTIALS, FAKE_SECRETS, VALUES
+
+from gustaw_rag_worker.credentials import SecretSelection, preload
 
 PROJECT_ASSETS: Path = Path(__file__).resolve().parent / ".local_assets"
 BASE_TEMP: Path = PROJECT_ASSETS / "pytest" / str(os.getpid())
@@ -19,6 +27,13 @@ def pytest_configure(config: pytest.Config) -> None:
         return
     BASE_TEMP.parent.mkdir(parents=True, exist_ok=True)
     config.option.basetemp = str(BASE_TEMP)
+
+
+@pytest.fixture(scope="session")
+def store() -> CredentialStore:
+    made: CredentialStore = CredentialStoreFactory.fake(secrets=FAKE_SECRETS)
+    preload(store=made, selections=(SecretSelection(credentials=CREDENTIALS, names=tuple(VALUES)),))
+    return made
 
 
 @pytest.fixture(scope="session")

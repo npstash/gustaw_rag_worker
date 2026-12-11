@@ -2,46 +2,47 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 import pytest
+from maya_auth import CredentialStore
+from rig import configuration
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from gustaw_rag_worker.config import load_config
+from gustaw_rag_worker.credentials import Secrets
 from gustaw_rag_worker.provisioning import ProvisioningError, bootstrap_database
-from gustaw_rag_worker.secrets_proxy import Secrets
-
-EXAMPLE: Path = Path(__file__).resolve().parents[5] / "local/configs/gustaw_rag_worker/config.example.json"
 
 
+@dataclass(frozen=True)
 class Provider(Secrets):
-    def __init__(self) -> None:
-        self.names: list[str] = []
+    """Give the secrets of the fake store and record the names."""
+
+    names: list[str] = field(default_factory=list)
 
     def get_secret(self, name: str) -> str:
         self.names.append(name)
-        return "fixture-password-" + name
+        return super().get_secret(name=name)
 
 
-def test_bootstrap_restricts_existing_roles_and_grants(postgres_url: str) -> None:
+def test_bootstrap_restricts_existing_roles_and_grants(postgres_url: str, store: CredentialStore) -> None:
     async def run() -> None:
         suffix = uuid4().hex[:12]
         app, backup, schema = "app_" + suffix, "backup_" + suffix, "test_" + suffix
-        config = load_config(EXAMPLE, production=False)
-        database = config.database.model_copy(update={"name": "postgres", "schema_name": schema, "app_user": app, "backup_user": backup, "password_secret": "app", "backup_password_secret": "backup"})
+        config = configuration()
+        database = config.database.model_copy(update={"name": "postgres", "schema_name": schema, "app_user": app, "backup_user": backup, "password_secret": "database_password", "backup_password_secret": "database_backup_password"})
         config = config.model_copy(update={"database": database})
         engine = create_async_engine(postgres_url, hide_parameters=True)
         try:
-            provider = Provider()
+            provider = Provider(store=store, credentials=config.credentials)
             with pytest.raises(ProvisioningError, match="create the database role"):
-                await bootstrap_database(config, provider, "postgres", "admin", engine=engine)
+                await bootstrap_database(config, provider, "postgres", "database_admin_password", engine=engine)
             async with engine.begin() as connection:
                 for role in (app, backup):
                     await connection.execute(text(f'CREATE ROLE "{role}" NOLOGIN'))
-            await bootstrap_database(config, provider, "postgres", "admin", engine=engine)
-            assert set(provider.names) == {"admin"}
+            await bootstrap_database(config, provider, "postgres", "database_admin_password", engine=engine)
+            assert set(provider.names) == {"database_admin_password"}
             async with engine.begin() as connection:
                 for role in (app, backup):
                     login = await connection.execute(text("SELECT rolcanlogin, rolpassword IS NULL FROM pg_authid WHERE rolname=:role"), {"role": role})
@@ -58,7 +59,7 @@ def test_bootstrap_restricts_existing_roles_and_grants(postgres_url: str) -> Non
                 assert not await allowed(backup, "principals", "INSERT")
                 await connection.execute(text(f'ALTER TABLE "{schema}".principals OWNER TO "{app}"'))
             with pytest.raises(ProvisioningError, match="privileges outside"):
-                await bootstrap_database(config, Provider(), "postgres", "admin", engine=engine)
+                await bootstrap_database(config, Provider(store=store, credentials=config.credentials), "postgres", "database_admin_password", engine=engine)
         finally:
             async with engine.begin() as connection:
                 await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))

@@ -1,9 +1,8 @@
 # Software Requirements Specification — gustaw_rag_worker
 
-**Requirement format:** EARS.
+**Requirement format:** EARS
 
-Automatic-choice authorization selects EARS for this project.
-Each requirement has an acceptance check in [VERIFICATION.md](VERIFICATION.md).
+[STP.md](STP.md) gives the tests of each requirement.
 
 ## 1. Source discovery
 
@@ -95,7 +94,7 @@ The deployment shall expose no project listener to the LAN except the authentica
 The MCP service shall enforce principal permissions before reading document content or metadata.
 
 ### REQ-028 — Credential providers
-The application shall read each secret through the secrets proxy: from the configured vault, or else from environment variables.
+The application shall read each secret through the credential store of maya-auth, with the vault and the socket of the configuration.
 The application shall not write, create, generate, rotate, or store a secret.
 
 ### REQ-029 — Secret handling
@@ -147,8 +146,8 @@ The worker shall enforce configured concurrency, size, retry, timeout, and stora
 ### REQ-043 — Operator control
 The application shall provide local status, retry, pause, reindex, backup, and diagnostic commands.
 
-### REQ-044 — Dummy configuration
-The application shall reject unresolved required dummy values before enabling their dependent production functions.
+### REQ-044 — Placeholder values
+The application shall reject unresolved required placeholder values before enabling their dependent production functions.
 
 ## User interface
 
@@ -158,18 +157,17 @@ The application shall reject unresolved required dummy values before enabling th
 - **Shows:** Excerpts, source references, timestamps, processing warnings, and retrieval mode.
 - **Actions:** Search, read bounded evidence, and inspect authorized source freshness.
 - **Feedback:** Structured errors distinguish invalid input, denial, and dependency failure.
-- **Realization:** MCP tools; see DESIGN section 6.
+- **Realization:** MCP tools; see DESIGN section 6.1.1.
 
 ### UI-02 — Local operation
 
 - **Purpose:** Maintain imports and recovery without another network listener.
 - **Shows:** Job counts, failed stages, disk identity, account status, and backup age.
-- **Actions:** Execute the local commands in OPERATIONS.
+- **Actions:** Run the local commands of DESIGN section 6.1.3.
 - **Feedback:** Exit status and redacted structured output.
 - **Realization:** CLI through Docker Compose.
 
 ## Default values
 
-This document introduces no numeric defaults.
-[CONFIGURATION.md](CONFIGURATION.md) owns runtime defaults.
-[QAS.md](QAS.md) owns evaluation targets.
+The requirements use no named value.
+[DESIGN.md](DESIGN.md) defines the runtime values. [QAS.md](QAS.md) defines the evaluation targets.

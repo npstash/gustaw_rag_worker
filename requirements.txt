@@ -10,6 +10,8 @@ pillow-heif==0.22.0
 pydantic==2.11.3
 SQLAlchemy==2.0.40
 uvicorn==0.34.2
-# The vault tool (maya/tools/auth) needs these.
+# The wheel of maya-auth comes from its GitHub release.
+maya-auth @ https://github.com/npstash/maya-auth/releases/download/maya-auth-v0.0.4/maya_auth-0.0.4-py3-none-any.whl
 cryptography==44.0.3
 keyring==25.6.0
+argcomplete==3.9.1

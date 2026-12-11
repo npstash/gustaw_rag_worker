@@ -1,4 +1,4 @@
-"""Validate public configuration before a component reads secrets."""
+"""Validate the configuration before a component reads secrets."""
 from __future__ import annotations
 
 import ipaddress
@@ -45,28 +45,24 @@ class StorageConfig(Record):
 
 
 class SecretConfig(Record):
-    """The place of one secret: the vault entry and its key, and the environment variable."""
+    """The place of one secret: the system and its key in the vault, and the environment variable."""
 
-    entry: str | None = None
-    key: str | None = None
-    env: str | None = None
+    system: str = Field(min_length=1)
+    key: str = Field(min_length=1)
+    env: str = Field(min_length=1)
 
 
 class CredentialsConfig(Record):
-    """The section `credentials` of secrets_proxy. An empty vault selects the environment."""
+    """The vault, the socket of the credential daemon, and the place of each secret by its name."""
 
-    vault: str
+    vault: str = Field(min_length=1)
+    socket: str
     secrets: dict[str, SecretConfig]
 
-    def section(self, names: Iterable[str]) -> dict[str, object]:
-        """The section for secrets_proxy.open_secrets with only the secrets `names`."""
-        selected: dict[str, object] = {}
-        for name in names:
-            secret = self.secrets.get(name)
-            if secret is None:
-                raise ValueError("Required secret is missing")
-            selected[name] = secret.model_dump(exclude_none=True)
-        return {"vault": self.vault, "secrets": selected}
+    @model_validator(mode="after")
+    def socket_path(self) -> CredentialsConfig:
+        validate_absolute_path(self.socket)
+        return self
 
 
 class DatabaseConfig(Record):
@@ -314,7 +310,6 @@ class BackupConfig(Record):
 
 class AppConfig(Record):
     schema_version: Literal[1]
-    example_only: bool
     system_name: Literal["gustaw_rag_worker"]
     deployment: DeploymentConfig
     storage: StorageConfig
@@ -363,21 +358,14 @@ class AppConfig(Record):
         return tuple(dict.fromkeys(name for name in names if name is not None))
 
     def validate_secrets(self, names: Iterable[str]) -> None:
-        """Check that the configuration gives the place of each secret for the selected provider."""
+        """Check that the configuration gives the place of each secret `names`."""
         for name in names:
             secret = self.credentials.secrets.get(name)
             if secret is None:
                 raise ValueError("Required secret is missing")
-            if self.credentials.vault:
-                if secret.entry is None or secret.key is None:
-                    raise ValueError("A secret in a vault requires an entry and a key")
-                reject_placeholder(secret.entry)
-            elif secret.env is None:
-                raise ValueError("A secret without a vault requires an environment variable")
+            reject_placeholder(secret.system)
 
     def validate_production(self, role: Literal["app", "backup"] = "app") -> None:
-        if self.example_only:
-            raise ValueError("Example configuration cannot start a production role")
         common_values = (self.database.host, self.database.name, self.storage.primary_uuid,
                          self.storage.primary_marker, self.storage.host_primary_root, self.storage.data_root)
         for value in common_values:

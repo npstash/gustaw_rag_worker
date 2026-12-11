@@ -1,7 +1,7 @@
 # Implementation execution plan
 
 Status: the implementation and local automated checks cover the worker and maintenance paths.
-Production deployment requires the evidence in the release gates in [PLAN.md](PLAN.md).
+Production deployment requires the evidence of the open issues in [DESIGN.md](DESIGN.md) section 11.
 
 ## Assignment and review sequence
 

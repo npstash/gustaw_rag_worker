@@ -2,7 +2,6 @@
 
 The implementation covers the increments below.
 Local checks do not establish release acceptance.
-The release gates below remain open until the operator records their evidence.
 
 ## Increments
 
@@ -18,23 +17,6 @@ The release gates below remain open until the operator records their evidence.
 Implement contracts and verified fakes before their consumers.
 Keep all source connectors independent from model-provider implementations.
 Keep actual host configuration outside source-controlled examples.
-
-## Release gates
-
-| Gate | Evidence required | Failure behavior |
-| --- | --- | --- |
-| G-01 Hardware | Target host memory, CPU, storage, and restore benchmarks | Keep the deployment unreleased |
-| G-02 Disks | Distinct physical drives, correct UUIDs, mount ordering, and capacity | Do not start database writes |
-| G-03 Audio | Known speaker fixture, long-file splitting, timestamps, and supported request fields | Block complete audio publication |
-| G-04 Vision | Actual model ID, image fixture, context limits, and data-locality proof | Block photo processing |
-| G-05 Embeddings | Model digest, dimensions, tokenizer contract, and multilingual evaluation | Disable vector publication |
-| G-06 Broker | Deployed API contract, isolated workspace, disabled tools, and restricted broker authority | Disable the route |
-| G-07 Google | Actual account list, read-only scopes, given OAuth secrets, and correct account identities | Keep affected accounts disabled |
-| G-08 Network | Verified TLS, bearer client compatibility, grants, and negative LAN scans | Keep the MCP listener closed |
-| G-09 Build | Real repository URLs, immutable commits, image digests, and successful reproducible build | Do not promote the image |
-| G-10 Credentials | Each secret of each role in the vault or its env file, and current recovery coverage | Keep dependent roles unready |
-| G-11 Recovery | Successful clean restore and artifact integrity evidence | Do not claim backup readiness |
-| G-12 Quality | Every functional check and QAS target passes | Document failures and keep release blocked |
 
 ## Risks and selected responses
 

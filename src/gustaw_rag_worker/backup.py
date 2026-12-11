@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from gustaw_rag_worker.artifacts import FileArtifactStore
 from gustaw_rag_worker.config import AppConfig, DatabaseConfig
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 from gustaw_rag_worker.repository import PostgresRepository
 from gustaw_rag_worker.storage import StorageChecker
 
@@ -285,7 +285,7 @@ class BackupManager:
                 "TMPDIR": str(root)}
 
     async def _borg(self, arguments: tuple[str, ...], cwd: Path, *, working_root: Path | None = None) -> bytes:
-        passphrase = self.secrets.get_secret(self.config.backup.passphrase_secret)
+        passphrase = self.secrets.get_secret(name=self.config.backup.passphrase_secret)
         if "\n" in passphrase or "\x00" in passphrase:
             raise BackupError("Borg credential has an invalid format")
         descriptor = os.memfd_create("borg-passphrase", flags=os.MFD_CLOEXEC)
@@ -307,7 +307,7 @@ class BackupManager:
                               target_secrets: Secrets | None = None,
                               working_root: Path | None = None) -> Iterator[tuple[dict[str, str], int]]:
         secrets = target_secrets if target_secrets is not None else self.secrets
-        password = secrets.get_secret(database.password_secret if restore else database.backup_password_secret)
+        password = secrets.get_secret(name=database.password_secret if restore else database.backup_password_secret)
         user = database.app_user if restore else database.backup_user
         values = (database.host, str(database.port), database.name, user, password)
         if any("\n" in value or "\r" in value or "\x00" in value for value in values):
@@ -557,7 +557,7 @@ class BackupManager:
         self._check_archive_configuration()
         self.storage_checker.check_backup()
         secrets = target_secrets if target_secrets is not None else self.secrets
-        password = secrets.get_secret(target_database.password_secret)
+        password = secrets.get_secret(name=target_database.password_secret)
         url = URL.create("postgresql+asyncpg", username=target_database.app_user, password=password,
                          host=target_database.host, port=target_database.port, database=target_database.name)
         engine = create_async_engine(url, hide_parameters=True)

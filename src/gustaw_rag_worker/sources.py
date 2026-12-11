@@ -26,7 +26,7 @@ from pydantic import Field
 
 from gustaw_rag_worker.config import GoogleAccountConfig, GoogleConfig, NextcloudConfig, RecordingConfig
 from gustaw_rag_worker.contracts import DocsLocator, EvidenceLocator, MailLocator, OriginalReference, Record, SourceEvent, SourceKind, SourcePage
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 
 
 @dataclass(frozen=True)
@@ -362,8 +362,8 @@ class NextcloudWebDAVConnector(_Inventory):
     async def _read(self, method: str, url: str, headers: Mapping[str, str] | None = None,
                     content: bytes | None = None) -> tuple[bytes, httpx.Headers]:
         self._safe_url(url)
-        auth = httpx.BasicAuth(self._secrets.get_secret(self._config.username_secret),
-                               self._secrets.get_secret(self._config.app_password_secret))
+        auth = httpx.BasicAuth(self._secrets.get_secret(name=self._config.username_secret),
+                               self._secrets.get_secret(name=self._config.app_password_secret))
         return await _request(self._client, method, url, max_bytes=self._max_bytes, auth=auth, headers=headers, content=content)
 
     async def scan(self, cursor: str | None) -> SourcePage:
@@ -455,9 +455,9 @@ class GoogleOAuth:
             account = self._account
             try:
                 content, _ = await _request(self._client, "POST", self._config.oauth_token_url, max_bytes=self._max_bytes,
-                    data={"grant_type": "refresh_token", "client_id": self._secrets.get_secret(account.client_id_secret),
-                          "client_secret": self._secrets.get_secret(account.client_secret_secret),
-                          "refresh_token": self._secrets.get_secret(account.refresh_token_secret)})
+                    data={"grant_type": "refresh_token", "client_id": self._secrets.get_secret(name=account.client_id_secret),
+                          "client_secret": self._secrets.get_secret(name=account.client_secret_secret),
+                          "refresh_token": self._secrets.get_secret(name=account.refresh_token_secret)})
             except SourceError as error:
                 if error.code == "source_access_denied" or (error.code == "source_http_error" and not error.retryable):
                     self._blocked = True

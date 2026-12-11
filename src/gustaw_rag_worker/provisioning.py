@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from gustaw_rag_worker.config import AppConfig
 from gustaw_rag_worker.repository import PostgresRepository
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 
 # The minimum length of a given MCP bearer token: the URL-safe text of 32 random bytes.
 MCP_TOKEN_MIN_CHARACTERS: int = 43
@@ -52,7 +52,7 @@ async def bootstrap_database(config: AppConfig, secrets: Secrets, admin_user: st
     admin, app, backup, schema = (_identifier(value) for value in (admin_user, database.app_user, database.backup_user, database.schema_name))
     if len({admin, app, backup}) != 3 or admin_secret in (database.password_secret, database.backup_password_secret):
         raise ProvisioningError("Database administration requires a separate role and secret")
-    admin_password = secrets.get_secret(admin_secret)
+    admin_password = secrets.get_secret(name=admin_secret)
     owned = engine is None
     connection_engine = engine or create_async_engine(URL.create("postgresql+asyncpg", username=admin_user, password=admin_password,
         host=database.host, port=database.port, database=database.name), hide_parameters=True)

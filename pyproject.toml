@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gustaw-rag-worker"
-version = "0.1.0"
+version = "0.0.1"
 description = "Local retrieval-augmented generation worker for Gustaw."
 requires-python = ">=3.12"
 # Runtime dependency pins are maintained in requirements.txt.

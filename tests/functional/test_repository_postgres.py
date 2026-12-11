@@ -239,7 +239,8 @@ class FixtureConnector:
 from pathlib import Path
 from pydantic import SecretStr
 from gustaw_rag_worker.artifacts import FileArtifactStore
-from gustaw_rag_worker.config import AppConfig, load_config
+from gustaw_rag_worker.config import AppConfig
+from rig import configuration
 from gustaw_rag_worker.contracts import PhotoDescription, Summary, TranscriptTurn
 from gustaw_rag_worker.models import ModelError
 from gustaw_rag_worker.pipeline import WorkerPipeline, embedding_profile_id
@@ -248,8 +249,7 @@ from gustaw_rag_worker.retrieval import ReadRequest, RetrievalError, RetrievalSe
 
 
 def pipeline_config(root: Path) -> AppConfig:
-    example = Path(__file__).resolve().parents[5] / "local/configs/gustaw_rag_worker/config.example.json"
-    config = load_config(example, production=False)
+    config = configuration()
     storage = config.storage.model_copy(update={"data_root": str(root)})
     ollama = config.models.ollama.model_copy(update={"embedding_dimensions": 2})
     models = config.models.model_copy(update={"ollama": ollama})

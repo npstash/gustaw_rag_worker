@@ -7,25 +7,17 @@ from pathlib import Path
 
 import httpx
 import pytest
+from maya_auth import CredentialStore
+from rig import CREDENTIALS
+
 from gustaw_rag_worker.config import GoogleAccountConfig, GoogleConfig, NextcloudConfig
-from gustaw_rag_worker.secrets_proxy import SecretError, Secrets
+from gustaw_rag_worker.credentials import Secrets
 from gustaw_rag_worker.sources import GmailConnector, GoogleDocsConnector, GoogleOAuth, NextcloudWebDAVConnector, SourceError
 
 
-class Credentials(Secrets):
-    VALUES: dict[str, str] = {"personal_client_id": "client", "personal_client_secret": "secret",
-                              "personal_refresh_token": "personal", "nextcloud_username": "user",
-                              "nextcloud_app_password": "password"}
-
-    def get_secret(self, name: str) -> str:
-        if name not in self.VALUES:
-            raise SecretError("the configuration names no secret " + repr(name))
-        return self.VALUES[name]
-
-
 def _account() -> GoogleAccountConfig:
-    return GoogleAccountConfig(id="personal", email="user@example.test", client_id_secret="personal_client_id",
-        client_secret_secret="personal_client_secret", refresh_token_secret="personal_refresh_token", gmail_enabled=True,
+    return GoogleAccountConfig(id="personal", email="user@example.test", client_id_secret="google_personal_client_id",
+        client_secret_secret="google_personal_client_secret", refresh_token_secret="google_personal_refresh_token", gmail_enabled=True,
         docs_enabled=True, gmail_query="-in:trash -in:spam", drive_folders=(), shared_drive_ids=())
 
 
@@ -45,7 +37,7 @@ def _message(native_id: str, revision: str = "10", *, labels: tuple[str, ...] = 
                         "body": {"data": "RXZpZGVuY2U"}}}
 
 
-def test_gmail_pagination_history_replay_and_filtered_updates() -> None:
+def test_gmail_pagination_history_replay_and_filtered_updates(store: CredentialStore) -> None:
     requests: list[str] = []
     history_round: list[int] = [0]
     revision: list[str] = ["10"]
@@ -73,7 +65,7 @@ def test_gmail_pagination_history_replay_and_filtered_updates() -> None:
         raise AssertionError(path)
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            oauth = GoogleOAuth(client, Credentials(), _account(), _config(), max_bytes=10000)
+            oauth = GoogleOAuth(client, Secrets(store=store, credentials=CREDENTIALS), _account(), _config(), max_bytes=10000)
             connector = GmailConnector(_account(), _config(), oauth, max_bytes=10000, missing_scans=2, clock=lambda: 100.0)
             first = await connector.scan(None)
             assert not first.complete and [event.native_id for event in first.events] == ["a"]
@@ -93,7 +85,7 @@ def test_gmail_pagination_history_replay_and_filtered_updates() -> None:
     assert sum("/token" in url for url in requests) == 1
 
 
-def test_gmail_expired_history_restarts_without_deletion() -> None:
+def test_gmail_expired_history_restarts_without_deletion(store: CredentialStore) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/token":
             return _response({"access_token": "access", "expires_in": 3600})
@@ -106,7 +98,7 @@ def test_gmail_expired_history_restarts_without_deletion() -> None:
         return httpx.Response(404)
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            oauth = GoogleOAuth(client, Credentials(), _account(), _config(), max_bytes=10000)
+            oauth = GoogleOAuth(client, Secrets(store=store, credentials=CREDENTIALS), _account(), _config(), max_bytes=10000)
             connector = GmailConnector(_account(), _config(), oauth, max_bytes=10000, missing_scans=2)
             page = await connector.scan(None)
             expired = await connector.scan(page.next_cursor)
@@ -116,7 +108,7 @@ def test_gmail_expired_history_restarts_without_deletion() -> None:
     asyncio.run(run())
 
 
-def test_docs_inventory_changes_nested_tabs_and_snapshot_validation() -> None:
+def test_docs_inventory_changes_nested_tabs_and_snapshot_validation(store: CredentialStore) -> None:
     metadata: dict[str, object] = {"id": "doc", "name": "Document", "mimeType": "application/vnd.google-apps.document",
         "version": "1", "modifiedTime": "2026-01-01T00:00:00Z", "parents": []}
     reads: list[int] = [0]
@@ -144,7 +136,7 @@ def test_docs_inventory_changes_nested_tabs_and_snapshot_validation() -> None:
         raise AssertionError(path)
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            oauth = GoogleOAuth(client, Credentials(), _account(), _config(), max_bytes=10000)
+            oauth = GoogleOAuth(client, Secrets(store=store, credentials=CREDENTIALS), _account(), _config(), max_bytes=10000)
             connector = GoogleDocsConnector(_account(), _config(), oauth, max_bytes=10000, missing_scans=2)
             inventory = await connector.scan(None)
             caught_up = await connector.scan(inventory.next_cursor)
@@ -158,14 +150,14 @@ def test_docs_inventory_changes_nested_tabs_and_snapshot_validation() -> None:
     asyncio.run(run())
 
 
-def test_oauth_rotation_blocks_and_tokens_remain_per_account() -> None:
+def test_oauth_rotation_blocks_and_tokens_remain_per_account(store: CredentialStore) -> None:
     count: list[int] = [0]
     def handler(request: httpx.Request) -> httpx.Response:
         count[0] += 1
         return _response({"access_token": "access", "expires_in": 3600, "refresh_token": "replacement"})
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            oauth = GoogleOAuth(client, Credentials(), _account(), _config(), max_bytes=10000)
+            oauth = GoogleOAuth(client, Secrets(store=store, credentials=CREDENTIALS), _account(), _config(), max_bytes=10000)
             with pytest.raises(SourceError, match="refresh_token_update_required"):
                 await oauth.get("https://gmail.google.test/gmail/v1/users/me/profile")
             with pytest.raises(SourceError, match="blocked_authorization"):
@@ -186,7 +178,7 @@ def _xml(href: str = "/remote.php/dav/files/user/Photos/a.jpg") -> bytes:
         '<d:resourcetype/><oc:fileid>42</oc:fileid></d:prop></d:propstat></d:response></d:multistatus>').encode()
 
 
-def test_webdav_stable_identity_revision_and_read_only_methods() -> None:
+def test_webdav_stable_identity_revision_and_read_only_methods(store: CredentialStore) -> None:
     methods: list[str] = []
     def handler(request: httpx.Request) -> httpx.Response:
         methods.append(request.method)
@@ -197,7 +189,7 @@ def test_webdav_stable_identity_revision_and_read_only_methods() -> None:
         return httpx.Response(200, content=b"image", headers={"etag": '"v1"', "content-type": "image/jpeg"})
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            connector = NextcloudWebDAVConnector(_webdav(), client, Credentials(), max_bytes=10000, missing_scans=2)
+            connector = NextcloudWebDAVConnector(_webdav(), client, Secrets(store=store, credentials=CREDENTIALS), max_bytes=10000, missing_scans=2)
             page = await connector.scan(None)
             assert page.complete and page.events[0].native_id == "42"
             result = await connector.fetch(page.events[0])
@@ -207,23 +199,23 @@ def test_webdav_stable_identity_revision_and_read_only_methods() -> None:
 
 
 @pytest.mark.parametrize("href", ["https://evil.test/a.jpg", "/remote.php/dav/files/user/Photos/%2e%2e/a.jpg", "/outside/a.jpg"])
-def test_webdav_rejects_external_and_escaping_hrefs(href: str) -> None:
+def test_webdav_rejects_external_and_escaping_hrefs(href: str, store: CredentialStore) -> None:
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(207, content=_xml(href)))) as client:
-            connector = NextcloudWebDAVConnector(_webdav(), client, Credentials(), max_bytes=10000, missing_scans=2)
+            connector = NextcloudWebDAVConnector(_webdav(), client, Secrets(store=store, credentials=CREDENTIALS), max_bytes=10000, missing_scans=2)
             with pytest.raises(SourceError, match="unsafe_"):
                 await connector.scan(None)
     asyncio.run(run())
 
 
-def test_bounded_fetch_rejects_oversized_webdav_body() -> None:
+def test_bounded_fetch_rejects_oversized_webdav_body(store: CredentialStore) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "PROPFIND":
             return httpx.Response(207, content=_xml())
         return httpx.Response(200, content=b"x" * 10001, headers={"etag": '"v1"'})
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            connector = NextcloudWebDAVConnector(_webdav(), client, Credentials(), max_bytes=10000, missing_scans=2)
+            connector = NextcloudWebDAVConnector(_webdav(), client, Secrets(store=store, credentials=CREDENTIALS), max_bytes=10000, missing_scans=2)
             page = await connector.scan(None)
             with pytest.raises(SourceError, match="source_too_large"):
                 await connector.fetch(page.events[0])
@@ -231,7 +223,7 @@ def test_bounded_fetch_rejects_oversized_webdav_body() -> None:
 
 
 @pytest.mark.parametrize("kind", ["mail", "docs"])
-def test_google_delta_preserves_other_documents_and_empty_inventories_confirm_absence(kind: str) -> None:
+def test_google_delta_preserves_other_documents_and_empty_inventories_confirm_absence(kind: str, store: CredentialStore) -> None:
     clock: list[float] = [1.0]
     empty: list[bool] = [False]
     revision: list[int] = [1]
@@ -262,7 +254,7 @@ def test_google_delta_preserves_other_documents_and_empty_inventories_confirm_ab
         raise AssertionError(path)
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            oauth = GoogleOAuth(client, Credentials(), _account(), _config(), max_bytes=10000)
+            oauth = GoogleOAuth(client, Secrets(store=store, credentials=CREDENTIALS), _account(), _config(), max_bytes=10000)
             source: GmailConnector | GoogleDocsConnector
             if kind == "mail":
                 source = GmailConnector(_account(), _config(), oauth, max_bytes=10000, missing_scans=2, reconcile_seconds=10, clock=lambda: clock[0])
@@ -290,12 +282,12 @@ def test_google_delta_preserves_other_documents_and_empty_inventories_confirm_ab
     asyncio.run(run())
 
 
-def test_source_retry_after_is_bounded_to_finite_values() -> None:
+def test_source_retry_after_is_bounded_to_finite_values(store: CredentialStore) -> None:
     async def run(value: str, expected: float | None) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(429, headers={"retry-after": value})
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            source = NextcloudWebDAVConnector(_webdav(), client, Credentials(), max_bytes=10000, missing_scans=2)
+            source = NextcloudWebDAVConnector(_webdav(), client, Secrets(store=store, credentials=CREDENTIALS), max_bytes=10000, missing_scans=2)
             with pytest.raises(SourceError) as caught:
                 await source.scan(None)
             assert caught.value.retryable
@@ -304,7 +296,7 @@ def test_source_retry_after_is_bounded_to_finite_values() -> None:
         asyncio.run(run(value, expected))
 
 
-def test_source_absolute_response_timeout() -> None:
+def test_source_absolute_response_timeout(store: CredentialStore) -> None:
     class SlowBody(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
             for _ in range(5):
@@ -314,7 +306,7 @@ def test_source_absolute_response_timeout() -> None:
         return httpx.Response(207, stream=SlowBody())
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=0.03) as client:
-            source = NextcloudWebDAVConnector(_webdav(), client, Credentials(), max_bytes=10000, missing_scans=2)
+            source = NextcloudWebDAVConnector(_webdav(), client, Secrets(store=store, credentials=CREDENTIALS), max_bytes=10000, missing_scans=2)
             with pytest.raises(SourceError, match="source_network_error"):
                 await source.scan(None)
     asyncio.run(run())

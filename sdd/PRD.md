@@ -11,22 +11,20 @@ Assumption: the source accounts belong to the operator, or the operator has perm
 
 ## 2. Target group
 
-- The operator configures accounts, storage, model routes, and backups.
-- LAN agents search authorized collections through MCP.
-- The maintainer diagnoses failed imports through a local command interface.
+- **Main users:** the operator, who configures accounts, storage, model routes, and backups.
+- **Personas / segments:** LAN agents, which search authorized collections through MCP; the maintainer, who diagnoses failed imports through the local commands.
+- **Key needs:** find personal evidence without manual imports, with references to the original resources.
 
-## 3. Success criteria
-
-All targets are unmeasured until implementation verification.
+## 3. Success criteria (metrics)
 
 | Metric | Current state | Target |
-| --- | --- | --- |
-| Source coverage | No implementation | Every source type passes its acceptance checks |
-| Evidence traceability | No implementation | Every result includes a source reference and an evidence locator |
-| Isolation | No implementation | Only authenticated MCP accepts LAN connections |
-| Recovery | No implementation | An isolated restore passes QAS-004 |
-| Retrieval usefulness | No implementation | The evaluation corpus passes QAS-006 |
-| Incremental correctness | No implementation | Replays create no duplicate visible versions |
+| :-: | :-: | :-: |
+| Source coverage | Not measured | Every source type passes its manual tests in STP |
+| Evidence traceability | Not measured | Every result includes a source reference and an evidence locator |
+| Isolation | Not measured | Only authenticated MCP accepts LAN connections |
+| Recovery | Not measured | An isolated restore passes QAS-004 |
+| Retrieval usefulness | Not measured | The evaluation corpus passes QAS-006 |
+| Incremental correctness | Not measured | Replays create no duplicate visible versions |
 
 ## 4. Scope
 
@@ -38,11 +36,11 @@ All targets are unmeasured until implementation verification.
 - Image descriptions from a verified local vision model.
 - Source summaries, chunk extraction, embeddings, and local hybrid retrieval.
 - Authenticated MCP, account isolation, original links, and recording filenames.
-- Secrets through the secrets proxy: from the vault of the configuration, or else from environment variables.
+- Secrets through the credential store of maya-auth.
 - A common application image and an external PostgreSQL container.
 - Compose-based builds, deployment instructions, monitoring, and encrypted Borg backups.
 
-### Out of scope
+### Out of scope (non-goals)
 
 - Source edits, mail sending, public sharing, and public internet listeners.
 - A web dashboard, biometric speaker identification, or automatic face identification.
@@ -50,7 +48,6 @@ All targets are unmeasured until implementation verification.
 - Automatic model downloads without an operator-selected model license and revision.
 - Claims that a model summary is source evidence.
 - High availability across hosts or automatic destructive recovery.
-- Deployment or implementation during task 1.
 
 ## 5. Functional requirements
 
@@ -58,19 +55,21 @@ All targets are unmeasured until implementation verification.
 
 ## 6. Non-functional requirements
 
-[QAS.md](QAS.md) defines freshness, performance, isolation, recovery, resource use, and retrieval quality.
+- **Performance:** QAS-002
+- **Security:** QAS-003
+- **Scalability:** QAS-007
+- **Availability:** QAS-001, QAS-004, QAS-005, QAS-008
+- **Retrieval quality:** QAS-006
 
-## 7. User stories
+## 7. User stories (living layer — GitHub Issues)
 
-Each entry links to its issue.
-
-| Story | Need | Requirements | Increment | Link |
-| --- | --- | --- | --- | --- |
-| US-01 | Import recordings with speaker turns | REQ-001–004, REQ-010–012 | I-02 | [#11](https://github.com/npstash/gustaw_rag_worker/issues/11) |
-| US-02 | Find photographed information | REQ-005, REQ-013–014 | I-03 | [#12](https://github.com/npstash/gustaw_rag_worker/issues/12) |
-| US-03 | Search selected mail accounts | REQ-006–007, REQ-015 | I-04 | [#13](https://github.com/npstash/gustaw_rag_worker/issues/13) |
-| US-04 | Search current Google Docs | REQ-008–009, REQ-016 | I-04 | [#14](https://github.com/npstash/gustaw_rag_worker/issues/14) |
-| US-05 | Retrieve reliable evidence | REQ-017–024 | I-05 | [#15](https://github.com/npstash/gustaw_rag_worker/issues/15) |
-| US-06 | Protect accounts and credentials | REQ-025–031 | I-01, I-05 | [#16](https://github.com/npstash/gustaw_rag_worker/issues/16) |
-| US-07 | Recover after storage failure | REQ-032–038 | I-06 | [#17](https://github.com/npstash/gustaw_rag_worker/issues/17) |
-| US-08 | Operate without manual import work | REQ-039–044 | I-01, I-06 | [#18](https://github.com/npstash/gustaw_rag_worker/issues/18) |
+| # | Story | Requirements | Link |
+| :-: | :-: | :-: | :-: |
+| US-01 | Import recordings with speaker turns | REQ-001–004, REQ-010–012 | [#11](https://github.com/npstash/gustaw_rag_worker/issues/11) |
+| US-02 | Find photographed information | REQ-005, REQ-013–014 | [#12](https://github.com/npstash/gustaw_rag_worker/issues/12) |
+| US-03 | Search selected mail accounts | REQ-006–007, REQ-015 | [#13](https://github.com/npstash/gustaw_rag_worker/issues/13) |
+| US-04 | Search current Google Docs | REQ-008–009, REQ-016 | [#14](https://github.com/npstash/gustaw_rag_worker/issues/14) |
+| US-05 | Retrieve reliable evidence | REQ-017–024 | [#15](https://github.com/npstash/gustaw_rag_worker/issues/15) |
+| US-06 | Protect accounts and credentials | REQ-025–031 | [#16](https://github.com/npstash/gustaw_rag_worker/issues/16) |
+| US-07 | Recover after storage failure | REQ-032–038 | [#17](https://github.com/npstash/gustaw_rag_worker/issues/17) |
+| US-08 | Operate without manual import work | REQ-039–044 | [#18](https://github.com/npstash/gustaw_rag_worker/issues/18) |

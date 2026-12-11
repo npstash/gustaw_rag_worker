@@ -43,3 +43,6 @@ The commit field records the repository HEAD when the actions were applied.
 - 20261121-10 Opus-5.5 ebd0f2062eab Put dependencies.txt beside the code in the image; a host with a vault mounts the vault and the vault tool there.
 - 20261121-11 Opus-5.5 ebd0f2062eab Without a vault, give the secrets of each Compose role with its own env file.
 - 20261129-01 Nestor 3ad939107ede Each environment variable of the project, also each secret variable and each Compose variable, starts with GUSTAW_RAG_WORKER_
+- 20261211-01 Nestor 7f681c78be95 Read each secret through the credential store of maya-auth: one store for each process at credentials.socket, and one preload of the secrets of its command at the start.
+- 20261211-02 Nestor 7f681c78be95 Configure secrets as credentials.vault, credentials.socket and a map of logical secret names to system, key and environment variable.
+- 20261211-03 Nestor 7f681c78be95 Remove the secrets proxy and the dependency lookup; the worker and its tests read no other repository.

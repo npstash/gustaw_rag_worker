@@ -11,8 +11,7 @@ RUN apt-get update \
     && groupadd --gid 10001 rag \
     && useradd --uid 10001 --gid rag --no-create-home rag
 WORKDIR /app
-# dependencies.txt finds the vault and the vault tool. A host with a vault mounts them in /app (compose.override.yaml).
-COPY pyproject.toml requirements.txt dependencies.txt ./
+COPY pyproject.toml requirements.txt ./
 COPY src ./src
 RUN python -m pip install --no-cache-dir -r requirements.txt
 USER 10001:10001

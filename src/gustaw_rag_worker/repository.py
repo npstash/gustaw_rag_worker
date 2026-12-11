@@ -18,7 +18,7 @@ from gustaw_rag_worker.contracts import (
     BackupSnapshot, DocumentManifest, Embedding, EvidenceChunk, JobLease, Principal, SourceEvent,
     RankedCandidate, SearchFilters, SourcePage, SourceStatus, StoredChunk,
 )
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 
 
 class RepositoryError(RuntimeError):
@@ -121,7 +121,7 @@ def _lease(row: RowMapping) -> JobLease:
 
 
 def database_engine(config: DatabaseConfig, secrets: Secrets) -> AsyncEngine:
-    password = secrets.get_secret(config.password_secret)
+    password = secrets.get_secret(name=config.password_secret)
     url = URL.create("postgresql+asyncpg", username=config.app_user, password=password,
                      host=config.host, port=config.port, database=config.name)
     return create_async_engine(url, pool_pre_ping=True, hide_parameters=True)

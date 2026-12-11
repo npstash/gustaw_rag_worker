@@ -14,38 +14,27 @@ from typing import cast
 from unittest.mock import create_autospec
 
 import pytest
+from maya_auth import CredentialStore
+from rig import SECRET, configuration
 
 from gustaw_rag_worker.artifacts import FileArtifactStore
 from gustaw_rag_worker.backup import BackupError, BackupManager, CommandResult, SubprocessExecutor
-from gustaw_rag_worker.config import AppConfig, load_config
+from gustaw_rag_worker.config import AppConfig
 from gustaw_rag_worker.contracts import BackupSnapshot
-from gustaw_rag_worker.secrets_proxy import Secrets
+from gustaw_rag_worker.credentials import Secrets
 from gustaw_rag_worker.repository import PostgresRepository
 from gustaw_rag_worker.storage import LinuxStorageProbe, MountIdentity, StorageChecker, StorageError, StorageProbe
 
-EXAMPLE: Path = Path(__file__).resolve().parents[5] / "local/configs/gustaw_rag_worker/config.example.json"
-SECRET: str = "fixture-private-no-authority"
 
 
-def configuration(root: Path) -> AppConfig:
-    config = load_config(EXAMPLE, production=False)
+def backup_configuration(root: Path) -> AppConfig:
+    config = configuration()
     storage = config.storage.model_copy(update={"data_root": str(root / "primary"), "backup_root": str(root / "backup"),
                                                 "primary_uuid": "primary-uuid", "backup_uuid": "backup-uuid",
                                                 "primary_marker": "primary", "backup_marker": "backup", "minimum_free_bytes": 1})
     backup = config.backup.model_copy(update={"enabled": True, "repository": str(root / "backup" / "borg" / "gustaw_rag_worker"),
                                              "staging_root": str(root / "primary" / "staging")})
-    return config.model_copy(update={"example_only": False, "storage": storage, "backup": backup})
-
-
-class FixedSecrets(Secrets):
-    """Give the same fixture value for each secret name."""
-
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def get_secret(self, name: str) -> str:
-        self.names.append(name)
-        return SECRET
+    return config.model_copy(update={"storage": storage, "backup": backup})
 
 
 class ContractExecutor(SubprocessExecutor):
@@ -83,9 +72,9 @@ class ContractExecutor(SubprocessExecutor):
         return CommandResult(2 if self.fail and self.fail in arguments else 0)
 
 
-def manager(root: Path, executor: ContractExecutor) -> BackupManager:
-    config = configuration(root)
-    provider = FixedSecrets()
+def manager(root: Path, executor: ContractExecutor, store: CredentialStore) -> BackupManager:
+    config = backup_configuration(root)
+    provider = Secrets(store=store, credentials=config.credentials)
     artifact_store = FileArtifactStore(root / "primary" / "artifacts")
     digest = artifact_store.put(b"durable original")
     repository_mock = create_autospec(PostgresRepository, instance=True)
@@ -103,9 +92,9 @@ def manager(root: Path, executor: ContractExecutor) -> BackupManager:
                          executor=executor, storage_checker=checker)
 
 
-def test_backup_verifies_before_retention_and_preserves_no_plaintext_secrets(tmp_path: Path) -> None:
+def test_backup_verifies_before_retention_and_preserves_no_plaintext_secrets(tmp_path: Path, store: CredentialStore) -> None:
     executor = ContractExecutor()
-    backup = manager(tmp_path, executor)
+    backup = manager(tmp_path, executor, store)
     result = asyncio.run(backup.backup_now())
     assert result.credential_recovery_ready is False
     commands = [command[1] for command in executor.commands if command[0] == "borg"]
@@ -122,9 +111,9 @@ def test_backup_verifies_before_retention_and_preserves_no_plaintext_secrets(tmp
 
 
 @pytest.mark.parametrize("failure", ("create", "check", "extract"))
-def test_backup_failure_suppresses_retention_and_preserves_stage(tmp_path: Path, failure: str) -> None:
+def test_backup_failure_suppresses_retention_and_preserves_stage(tmp_path: Path, failure: str, store: CredentialStore) -> None:
     executor = ContractExecutor(fail=failure)
-    backup = manager(tmp_path, executor)
+    backup = manager(tmp_path, executor, store)
     with pytest.raises(BackupError):
         asyncio.run(backup.backup_now())
     assert not any("prune" in command or "compact" in command for command in executor.commands)
@@ -134,10 +123,10 @@ def test_backup_failure_suppresses_retention_and_preserves_stage(tmp_path: Path,
     assert not list(backup.staging_root.glob(".pgpass-*"))
 
 
-def test_corrupt_extraction_suppresses_retention(tmp_path: Path) -> None:
+def test_corrupt_extraction_suppresses_retention(tmp_path: Path, store: CredentialStore) -> None:
     executor = ContractExecutor(corrupt=True)
     with pytest.raises(BackupError, match="hash"):
-        asyncio.run(manager(tmp_path, executor).backup_now())
+        asyncio.run(manager(tmp_path, executor, store).backup_now())
     assert not any("prune" in command for command in executor.commands)
 
 
@@ -154,7 +143,7 @@ def test_subprocess_executor_passes_private_fd_without_secret_environment(tmp_pa
 
 
 def test_storage_rejects_same_physical_disk_and_missing_mount(tmp_path: Path) -> None:
-    config = configuration(tmp_path).storage
+    config = backup_configuration(tmp_path).storage
     probe_mock = create_autospec(StorageProbe, instance=True)
     probe_mock.inspect.side_effect = (MountIdentity(Path(config.data_root), 1, "disk", "uuid-one"),
                                       MountIdentity(Path(config.backup_root), 2, "disk", "uuid-two"))
@@ -166,18 +155,18 @@ def test_storage_rejects_same_physical_disk_and_missing_mount(tmp_path: Path) ->
     assert not missing.exists()
 
 
-def test_dummy_configuration_fails_before_backup_executable(tmp_path: Path) -> None:
+def test_dummy_configuration_fails_before_backup_executable(tmp_path: Path, store: CredentialStore) -> None:
     executor = ContractExecutor()
-    backup = manager(tmp_path, executor)
-    backup.config = load_config(EXAMPLE, production=False)
-    with pytest.raises(ValueError, match="Example"):
+    backup = manager(tmp_path, executor, store)
+    backup.config = configuration()
+    with pytest.raises(ValueError, match="placeholder"):
         asyncio.run(backup.backup_now())
     assert not executor.commands
 
 
-def test_restore_rejects_production_paths_and_database_before_execution(tmp_path: Path) -> None:
+def test_restore_rejects_production_paths_and_database_before_execution(tmp_path: Path, store: CredentialStore) -> None:
     executor = ContractExecutor()
-    backup = manager(tmp_path, executor)
+    backup = manager(tmp_path, executor, store)
     with pytest.raises(BackupError, match="explicit isolated"):
         asyncio.run(backup.restore("gustaw_rag_worker-test", tmp_path / "restore", backup.config.database))
     with pytest.raises(BackupError, match="separate from production"):
@@ -235,11 +224,11 @@ def test_linux_storage_matches_marker_uuid_mount_and_physical_parent(tmp_path: P
         probe.inspect(root, "primary-uuid", "primary-marker", 1)
 
 
-def test_backup_schedule_uses_recovery_point_and_catches_up_after_failure(tmp_path: Path) -> None:
+def test_backup_schedule_uses_recovery_point_and_catches_up_after_failure(tmp_path: Path, store: CredentialStore) -> None:
     from datetime import datetime, timedelta, timezone
 
     executor = ContractExecutor()
-    backup = manager(tmp_path, executor)
+    backup = manager(tmp_path, executor, store)
     assert backup.status()["backup_due"] is True
     completed = asyncio.run(backup.backup_if_due())
     assert completed is not None
